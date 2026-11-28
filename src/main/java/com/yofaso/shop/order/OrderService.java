@@ -60,7 +60,20 @@ public class OrderService {
     this.notifications = notifications;
   }
 
-  /** Trả đơn cùng tổng giá tính từ snapshot dòng hàng và ảnh đại diện. */
+  private static final String VARIANT_IMAGE_ID_SUBQUERY =
+      "(SELECT h.MaHinhAnh FROM HinhAnhSanPham h"
+          + " JOIN BienTheSanPham b ON b.MaSanPham = h.MaSanPham"
+          + " WHERE b.MaBienThe = c.MaBienThe"
+          + " ORDER BY"
+          + "   (COALESCE(h.DuongDanAnhGoc, '') NOT LIKE '%--ref%' AND h.MaMauSac = b.MaMauSac) DESC,"
+          + "   (COALESCE(h.DuongDanAnhGoc, '') NOT LIKE '%--ref%'"
+          + "     AND COALESCE(b.MaMauSac, '') <> ''"
+          + "     AND SUBSTRING_INDEX(COALESCE(h.MaMauSac, ''), ',', 1) = SUBSTRING_INDEX(COALESCE(b.MaMauSac, ''), ',', 1)) DESC,"
+          + "   (h.MaMauSac = b.MaMauSac) DESC,"
+          + "   (COALESCE(h.DuongDanAnhGoc, '') NOT LIKE '%--ref%') DESC,"
+          + "   h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC, h.MaHinhAnh ASC LIMIT 1) AS imageId";
+
+  /** Trả đơn cùng tổng giá tính từ snapshot dòng hàng và ảnh đúng biến thể màu. */
   public Map<String, Object> detail(String id) {
     var row = db.one(SUMMARY + " WHERE MaDonHang=?", id);
     var lines =
@@ -70,8 +83,8 @@ public class OrderService {
                 + " quantity,c.DonGiaLucDatHang AS unitPrice,c.MaPhienThuDo AS sessionId,"
                 + "(SELECT dg.MaDanhGia FROM DanhGiaSanPham dg WHERE dg.MaChiTietDonHang = c.MaChiTietDonHang LIMIT 1) AS reviewId,"
                 + "(SELECT dg.TrangThaiDuyet FROM DanhGiaSanPham dg WHERE dg.MaChiTietDonHang = c.MaChiTietDonHang LIMIT 1) AS reviewStatus,"
-                + "(SELECT h.MaHinhAnh FROM HinhAnhSanPham h JOIN BienTheSanPham b ON b.MaSanPham = h.MaSanPham WHERE b.MaBienThe = c.MaBienThe AND (h.MaMauSac = b.MaMauSac OR h.LaAnhDaiDien = 1) ORDER BY (h.MaMauSac = b.MaMauSac) DESC, h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC LIMIT 1) AS imageId FROM"
-                + " ChiTietDonHang c WHERE c.MaDonHang=?",
+                + VARIANT_IMAGE_ID_SUBQUERY
+                + " FROM ChiTietDonHang c WHERE c.MaDonHang=?",
             id);
     BigDecimal subtotal = BigDecimal.ZERO;
     for (var l : lines) {
@@ -89,7 +102,7 @@ public class OrderService {
     return row;
   }
 
-  /** Lịch sử đơn của khách kèm snapshot dòng hàng, ảnh sản phẩm và tổng tiền tính từ DB. */
+  /** Lịch sử đơn của khách kèm snapshot dòng hàng, ảnh đúng biến thể màu và tổng tiền tính từ DB. */
   public List<Map<String, Object>> listForUser(String userId, int page, int size) {
     var rows =
         db.rows(
@@ -107,8 +120,8 @@ public class OrderService {
                   + " quantity,c.DonGiaLucDatHang AS unitPrice,c.MaPhienThuDo AS sessionId,"
                   + "(SELECT dg.MaDanhGia FROM DanhGiaSanPham dg WHERE dg.MaChiTietDonHang = c.MaChiTietDonHang LIMIT 1) AS reviewId,"
                   + "(SELECT dg.TrangThaiDuyet FROM DanhGiaSanPham dg WHERE dg.MaChiTietDonHang = c.MaChiTietDonHang LIMIT 1) AS reviewStatus,"
-                  + "(SELECT h.MaHinhAnh FROM HinhAnhSanPham h JOIN BienTheSanPham b ON b.MaSanPham = h.MaSanPham WHERE b.MaBienThe = c.MaBienThe AND (h.MaMauSac = b.MaMauSac OR h.LaAnhDaiDien = 1) ORDER BY (h.MaMauSac = b.MaMauSac) DESC, h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC LIMIT 1) AS imageId FROM"
-                  + " ChiTietDonHang c WHERE c.MaDonHang=?",
+                  + VARIANT_IMAGE_ID_SUBQUERY
+                  + " FROM ChiTietDonHang c WHERE c.MaDonHang=?",
               id);
       BigDecimal subtotal = BigDecimal.ZERO;
       for (var l : lines) {

@@ -52,10 +52,10 @@ public class ScoringService {
     return workbook;
   }
 
-  /** Lấy feature do chủ shop duyệt và màu theo SKU, không lấy thuộc tính từ client. */
+  /** Lấy feature do chủ shop duyệt và màu/size theo SKU, không lấy thuộc tính từ client. */
   public Map<String, Object> garment(String variant) {
     return db.one(
-        "SELECT p.*,b.MaBienThe,b.TenMau,b.MaMauSac FROM SanPham p JOIN BienTheSanPham b ON"
+        "SELECT p.*,b.MaBienThe,b.TenMau,b.MaMauSac,b.KichCo FROM SanPham p JOIN BienTheSanPham b ON"
             + " b.MaSanPham=p.MaSanPham WHERE b.MaBienThe=? AND"
             + " p.TrangThaiSanPham='DANG_KINH_DOANH' AND b.TrangThai<>'NGUNG_BAN'",
         variant);
@@ -673,9 +673,34 @@ public class ScoringService {
     return "";
   }
 
-  /** Quét tối đa 200 SKU có tồn, đúng nhóm đối ứng và cùng giới tính; trả URL ảnh catalog chuẩn. */
+  private static final List<String> SIZE_ORDER = List.of("XS", "S", "M", "L", "XL", "XXL");
+
+  private static int sizeDistance(String preferredSize, String candidateSize) {
+    String pref = preferredSize == null ? "" : preferredSize.trim().toUpperCase(Locale.ROOT);
+    String cand = candidateSize == null ? "" : candidateSize.trim().toUpperCase(Locale.ROOT);
+    if (!pref.isEmpty() && pref.equals(cand)) return 0;
+    int pi = SIZE_ORDER.indexOf(pref);
+    int ci = SIZE_ORDER.indexOf(cand);
+    if (pi >= 0 && ci >= 0) return 1 + Math.abs(pi - ci);
+    if ("FREESIZE".equals(cand)) return 10;
+    return 20;
+  }
+
+  private static boolean isBetterSizeCandidate(
+      Map<String, Object> candidate, Map<String, Object> incumbent, String preferredSize) {
+    int candDist = sizeDistance(preferredSize, Db.text(candidate, "size"));
+    int incDist = sizeDistance(preferredSize, Db.text(incumbent, "size"));
+    if (candDist != incDist) return candDist < incDist;
+    int candStock = candidate.get("stock") instanceof Number n ? n.intValue() : 0;
+    int incStock = incumbent.get("stock") instanceof Number n ? n.intValue() : 0;
+    if (candStock != incStock) return candStock > incStock;
+    return Db.text(candidate, "MaBienThe").compareTo(Db.text(incumbent, "MaBienThe")) < 0;
+  }
+
+  /** Quét tối đa 200 SKU có tồn, đúng nhóm đối ứng và cùng giới tính; khử trùng theo (MaSanPham, TenMau) ưu tiên cùng size. */
   public List<Map<String, Object>> recommend(String variant, boolean tucked) {
     var g = garment(variant);
+    String preferredSize = Db.text(g, "KichCo");
     String target =
         switch (Db.text(g, "PhanLoaiVTON")) {
           case "upper_body" -> "lower_body";
@@ -694,17 +719,37 @@ public class ScoringService {
       sqlParams.add(genderRoot);
       sqlParams.add(genderRoot);
     }
-    var result = new ArrayList<Map<String, Object>>();
-    for (var row :
+
+    var rawRows =
         db.rows(
             "SELECT b.MaBienThe,b.MaQuanLyHangHoa AS sku,b.KichCo AS size,b.SoLuongTonKho AS stock,"
                 + "COALESCE(b.ViTriGiaKe,'KHO-01') AS shelf,b.TenMau,b.MaMauSac,"
                 + "COALESCE(b.GiaKhuyenMai,b.GiaNiemYet) AS price,p.MaSanPham,p.TenSanPham,"
-                + " (SELECT MaHinhAnh FROM HinhAnhSanPham WHERE MaSanPham=p.MaSanPham ORDER BY LaAnhDaiDien DESC,ThuTuHienThi,MaHinhAnh LIMIT 1) AS MaHinhAnh"
+                + " (SELECT h.MaHinhAnh FROM HinhAnhSanPham h WHERE h.MaSanPham=p.MaSanPham"
+                + "  ORDER BY (COALESCE(h.DuongDanAnhGoc,'') NOT LIKE '%--ref%' AND h.MaMauSac=b.MaMauSac) DESC,"
+                + "           (COALESCE(h.DuongDanAnhGoc,'') NOT LIKE '%--ref%') DESC,"
+                + "           h.LaAnhDaiDien DESC,h.ThuTuHienThi,h.MaHinhAnh LIMIT 1) AS MaHinhAnh"
                 + " FROM BienTheSanPham b JOIN SanPham p ON p.MaSanPham=b.MaSanPham"
                 + " WHERE b.SoLuongTonKho>0 AND b.TrangThai='DANG_BAN' AND p.TrangThaiSanPham='DANG_KINH_DOANH'"
                 + " AND p.PhanLoaiVTON=?" + genderFilter + " ORDER BY b.MaBienThe LIMIT 200",
-            sqlParams.toArray())) {
+            sqlParams.toArray());
+
+    // Khử trùng theo (MaSanPham, TenMau), giữ lại biến thể có size khớp nhất với món đang thử
+    var uniqueByProductColor = new LinkedHashMap<String, Map<String, Object>>();
+    for (var row : rawRows) {
+      String colorKey = Db.text(row, "TenMau").trim().toLowerCase(Locale.ROOT);
+      if (colorKey.isEmpty()) {
+        colorKey = Db.text(row, "MaMauSac").trim().toUpperCase(Locale.ROOT);
+      }
+      String dedupKey = Db.text(row, "MaSanPham").trim().toUpperCase(Locale.ROOT) + "|" + colorKey;
+      var existing = uniqueByProductColor.get(dedupKey);
+      if (existing == null || isBetterSizeCandidate(row, existing, preferredSize)) {
+        uniqueByProductColor.put(dedupKey, row);
+      }
+    }
+
+    var result = new ArrayList<Map<String, Object>>();
+    for (var row : uniqueByProductColor.values()) {
       var score = evaluate(variant, Db.text(row, "MaBienThe"), tucked);
       int proj = (int) score.get("total");
       if (proj >= 85) {

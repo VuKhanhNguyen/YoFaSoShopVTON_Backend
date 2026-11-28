@@ -31,25 +31,47 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
       {"CHUA_XEM","Chưa xem"},{"DA_THU_THEM","Đã thử thêm"},{"DA_THEM_GIO_HANG","Đã thêm giỏ hàng"},{"DA_MUA","Đã mua"},
       {"DANG_MO","Đang mở ca"},{"DA_DONG_CHO_DUYET","Đã đóng ca, chờ duyệt"},{"DA_DUYET","Đã duyệt"},
       {"CHO_DUYET","Chờ duyệt"},{"DA_HIEN_THI","Đã hiển thị"},{"DA_AN_VI_PHAM","Đã ẩn do vi phạm"},
-      {"DONG","Đồng"},{"BAC","Bạc"},{"VANG","Vàng"},{"KIM_CUONG","Kim cương"},{"VIP","VIP"},
-      {"RECOMMENDED","Nên phối"},{"ACCEPTABLE","Phù hợp"},{"NEEDS_ADJUSTMENT","Cần điều chỉnh"},{"NOT_RECOMMENDED","Không nên phối"}
+      {"DONG","Đồng"},{"BAC","Bạc"},{"VANG","Vàng"},{"KIM_CUONG","Kim cương"},{"VIP","VIP"},{"VANG_LAI","Khách vãng lai"},
+      {"RECOMMENDED","Nên phối"},{"ACCEPTABLE","Chấp nhận được"},{"NEEDS_ADJUSTMENT","Cần điều chỉnh"},{"NOT_RECOMMENDED","Không nên phối"}
     };
     for(var pair:pairs) labels.put(pair[0],pair[1]);
     String[][] other={
-      {"DANG_DONG_GOI","Đang đóng gói"},{"DA_PHE_DUYET_BAN_GIAO","Đã phê duyệt bàn giao"},
+      {"DANG_DONG_GOI","Đang đóng gói"},{"CHO_SHIPPER","Chờ shipper nhận"},{"DA_PHE_DUYET_BAN_GIAO","Đã phê duyệt bàn giao"},
       {"HIEN_THI","Hiển thị"},{"AN","Ẩn"},{"TAM_NGUNG","Tạm ngừng"},{"TAM_DUNG","Tạm dừng"},{"DANG_DIEN_RA","Đang diễn ra"},{"KET_THUC","Kết thúc"},
-      {"NAM","Nam"},{"NU","Nữ"},{"KHAC","Khác"},{"FULL_BODY","Toàn thân"},{"HALF_BODY","Nửa thân"},{"THREE_QUARTER","Ba phần tư thân"},{"KHONG_HOP_LE","Không hợp lệ"},
-      {"PHAN_TRAM","Phần trăm"},{"TIEN_MAT_TRUC_TIEP","Giảm tiền trực tiếp"},{"MIEN_PHI_VAN_CHUYEN","Miễn phí vận chuyển"},
+      {"NAM","Nam"},{"NU","Nữ"},{"KHAC","Khác"},{"UNISEX","Unisex"},{"FULL_BODY","Toàn thân"},{"HALF_BODY","Nửa thân"},{"THREE_QUARTER","Ba phần tư thân"},{"KHONG_HOP_LE","Không hợp lệ"},
+      {"PHAN_TRAM","Phần trăm"},{"TIEN_MAT_TRUC_TIEP","Giảm tiền trực tiếp"},{"SO_TIEN_CO_DINH","Số tiền cố định"},{"MIEN_PHI_VAN_CHUYEN","Miễn phí vận chuyển"},
       {"NHAP_KHO_BO_SUNG","Nhập kho bổ sung"},{"NHAP_KHO_HANG_HOAN","Nhập kho hàng hoàn"},{"XUAT_KHO_GIAO_HANG","Xuất kho giao hàng"},{"KIEM_KE_CAN_KHO","Kiểm kê cân kho"},{"GIU_HANG_ONLINE","Giữ hàng online"},{"BAN_TAI_QUAY","Bán tại quầy"},{"TRA_HANG","Trả hàng"},
       {"CANH_BAO_KHO","Cảnh báo kho"},{"DON_HANG","Đơn hàng"},{"HE_THONG","Hệ thống"},{"KHUYEN_MAI","Khuyến mãi"},{"THU_DO_VTON","Thử đồ ảo"},
+      {"YEU_CAU_DEM_LAI","Yêu cầu đếm lại"},{"CHUA_DUNG","Chưa dùng"},{"DA_DUNG","Đã dùng"},
+      {"TICH_CUC","Tích cực"},{"TRUNG_LAP","Trung lập"},{"TIEU_CUC","Tiêu cực"},
+      {"TRO_LY_AI","Trợ lý AI"},{"CHU_SHOP","Chủ shop"},{"KHACH_HANG","Khách hàng"},
       {"XS","Cỡ XS"},{"S","Cỡ S"},{"M","Cỡ M"},{"L","Cỡ L"},{"XL","Cỡ XL"},{"XXL","Cỡ XXL"},{"FREESIZE","Freesize"},
-      {"QUEUED","Đang chờ"},{"PROCESSING","Đang xử lý"},{"COMPLETED","Hoàn tất"},{"FAILED","Thất bại"},{"CANCELLED","Đã hủy"},{"PENDING_SUBMIT","Chờ gửi AI"},{"RECONCILING","Đang đối soát"},{"SYNC_FAILED","Đồng bộ thất bại"},
+      {"QUEUED","Đang chờ"},{"VALIDATING","Đang kiểm tra tư thế"},{"PREPROCESSING","Đang chuẩn hóa ảnh"},{"UPLOADING","Đang tải ảnh lên AI"},{"VTON_RENDER","Đang ướm trang phục"},{"DOWNLOADING","Đang tải kết quả"},{"SAVING","Đang lưu vào tủ đồ"},
+      {"PROCESSING","Đang xử lý"},{"COMPLETED","Hoàn tất"},{"FAILED","Thất bại"},{"CANCELLED","Đã hủy"},{"PENDING_SUBMIT","Chờ gửi AI"},{"RECONCILING","Đang đối soát"},{"SYNC_FAILED","Đồng bộ thất bại"},
       {"short_sleeved_shirt","Áo tay ngắn"},{"long_sleeved_shirt","Áo tay dài"},{"shirt","Áo"},{"short_sleeved_outwear","Áo khoác tay ngắn"},{"long_sleeved_outwear","Áo khoác tay dài"},
       {"vest","Áo không tay"},{"sling","Áo hai dây"},{"shorts","Quần ngắn"},{"trousers","Quần dài"},{"skirt","Chân váy"},
       {"short_sleeved_dress","Đầm tay ngắn"},{"long_sleeved_dress","Đầm tay dài"},{"vest_dress","Đầm không tay"},{"sling_dress","Đầm hai dây"}
     };
     for(var pair:other) labels.put(pair[0],pair[1]);
     LABELS=Collections.unmodifiableMap(labels);
+  }
+  public static String label(Object code) {
+    if (code == null) return "";
+    String key = code.toString().trim();
+    return LABELS.getOrDefault(key, key);
+  }
+  public static String replaceCodes(String text) {
+    if (text == null || text.isBlank()) return text;
+    String out = text;
+    for (var entry : LABELS.entrySet()) {
+      String k = entry.getKey();
+      if (k.length() >= 3 && (k.contains("_") || k.equals(k.toUpperCase(Locale.ROOT)))) {
+        out = out.replace("[" + k + "]", "[" + entry.getValue() + "]");
+        out = out.replace("Kênh: " + k, "Kênh: " + entry.getValue());
+        out = out.replace("Phương thức: " + k, "Phương thức: " + entry.getValue());
+      }
+    }
+    return out;
   }
   public static List<Map<String,String>> options(String... codes) {
     return Arrays.stream(codes).map(code -> Map.of("value",code,"label",LABELS.getOrDefault(code,code))).toList();
@@ -59,7 +81,7 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
     if(!(value instanceof Map<?,?> map)) return value;
     var result=new LinkedHashMap<String,Object>();
     map.forEach((key,item) -> result.put(key.toString(),decorate(item)));
-    for(String key:List.of("fit","waist","length","pattern","vtonCategory","subtype","status","paymentStatus","paymentMethod","channel","membership","tier","gender","frame","size","type")) {
+    for(String key:List.of("fit","waist","length","pattern","vtonCategory","subtype","status","paymentStatus","paymentMethod","channel","membership","tier","rank","sentiment","stage","gender","frame","size","type")) {
       Object code=map.get(key);
       if(code instanceof String && LABELS.containsKey(code)) result.put(key+"Label",LABELS.get(code));
     }

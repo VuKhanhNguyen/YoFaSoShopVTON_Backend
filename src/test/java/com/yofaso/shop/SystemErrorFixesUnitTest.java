@@ -12,6 +12,7 @@ import com.yofaso.shop.chat.OpenRouterClient;
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Idempotency;
 import com.yofaso.shop.common.Problem;
+import com.yofaso.shop.common.VietnameseLabels;
 import com.yofaso.shop.order.InventoryService;
 import com.yofaso.shop.order.OrderController;
 import com.yofaso.shop.order.OrderService;
@@ -219,5 +220,63 @@ class SystemErrorFixesUnitTest {
     List<String> chatReplies = (List<String>) chatRes.get("suggestedReplies");
     assertTrue(chatReplies.size() >= 2);
     assertTrue(chatReplies.stream().anyMatch(r -> r.contains("DH00000009")));
+    assertFalse(chatReplies.stream().anyMatch(r -> r.contains("DANG_GIAO_HANG")));
+  }
+
+  @Test
+  void testExecutiveSummaryForbidsVariantIdsAndUsesStandardYfsSkus() {
+    Db db = mock(Db.class);
+    OpenRouterClient llm = mock(OpenRouterClient.class);
+    StaffController staff = mock(StaffController.class);
+    when(llm.isConfigured()).thenReturn(true);
+    when(staff.financeReport())
+        .thenReturn(
+            Map.of(
+                "totalOrders", 24,
+                "completedOrders", 10,
+                "returnedOrders", 1,
+                "returnRate", new BigDecimal("4.2")));
+    when(staff.vtonReport(30))
+        .thenReturn(Map.of("totalSessions", 106, "completedSessions", 75, "avgScore", 94.0));
+    when(db.one(contains("FROM DonHang d"))).thenReturn(Map.of("total", BigDecimal.valueOf(4_845_000)));
+    when(db.count(anyString())).thenReturn(5L);
+    var lowStockItem = new LinkedHashMap<String, Object>();
+    lowStockItem.put("variantId", "BT00000689");
+    lowStockItem.put("productId", "SP00000129");
+    lowStockItem.put("sku", "SKU-QUANONGS-XANHNA-M-129");
+    lowStockItem.put("size", "M");
+    lowStockItem.put("colorName", "Xanh navy");
+    lowStockItem.put("stock", 1);
+    lowStockItem.put("shelf", "KE-F01");
+    lowStockItem.put("productName", "Quần ống suông vải thun túi chéo");
+    lowStockItem.put("categoryId", "DM000005");
+    lowStockItem.put("categoryName", "Quần nữ");
+    lowStockItem.put("parentCategoryId", "DM000002");
+    when(db.rows(contains("FROM BienTheSanPham b"))).thenReturn(List.of(lowStockItem));
+
+    // Simulate LLM disobeying and echoing BT00000689 + SKU-QUANONGS-XANHNA-M-129
+    when(llm.complete(anyList(), isNull()))
+        .thenReturn(
+            Optional.of(
+                new OpenRouterClient.CompletionResult(
+                    "{\"summaryBullets\":[\"Tồn kho thấp cho BT00000689\"],"
+                        + "\"urgentAlerts\":[\"Kiểm tra kệ cho BT00000689\"],"
+                        + "\"inventoryActions\":[\"Nhập thêm SKU-QUANONGS-XANHNA-M-129\"]}",
+                    "test-model",
+                    true)));
+
+    AdminAiService ai = new AdminAiService(db, llm, staff, JsonMapper.builder().build());
+    Map<String, Object> res = ai.executiveSummary(true);
+
+    @SuppressWarnings("unchecked")
+    List<String> alerts = (List<String>) res.get("urgentAlerts");
+    @SuppressWarnings("unchecked")
+    List<String> actions = (List<String>) res.get("inventoryActions");
+
+    assertFalse(alerts.getFirst().contains("BT00000689"));
+    assertTrue(alerts.getFirst().contains("YFS-W-Q-129-XANHNAVY-M"));
+    assertFalse(actions.getFirst().contains("SKU-QUANONGS-XANHNA-M-129"));
+    assertTrue(actions.getFirst().contains("YFS-W-Q-129-XANHNAVY-M"));
+    assertEquals("Chấp nhận được", VietnameseLabels.label("ACCEPTABLE"));
   }
 }

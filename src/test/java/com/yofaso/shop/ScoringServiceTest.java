@@ -115,4 +115,73 @@ class ScoringServiceTest {
     assertEquals(1, recs.size());
     assertEquals("/api/v1/catalog/images/HA00000999/content?kind=original", recs.getFirst().get("imageUrl"));
   }
+
+  @Test
+  void recommendDeduplicatesByProductAndColorPreferringMatchingSize() throws Exception {
+    var db = mock(Db.class);
+    var mapper = JsonMapper.builder().build();
+    var service = new ScoringService(db, mapper);
+
+    Map<String, Object> sweatshirtS = Map.ofEntries(
+        Map.entry("MaSanPham", "SP_SWEAT"),
+        Map.entry("MaBienThe", "BT00000173"),
+        Map.entry("KichCo", "S"),
+        Map.entry("MaDanhMuc", "DM000011"),
+        Map.entry("PhanLoaiVTON", "upper_body"),
+        Map.entry("ChieuDaiTrangPhuc", "AO_TIEU_CHUAN"),
+        Map.entry("KieuDang", "OM_SAT"),
+        Map.entry("LoaiCapQuan", "KHONG_AP_DUNG"),
+        Map.entry("LoaiHoaTiet", "VAI_TRON"),
+        Map.entry("TenMau", "Đen"),
+        Map.entry("MaMauSac", "#1A1A1A"));
+
+    Map<String, Object> jeansWhite = Map.ofEntries(
+        Map.entry("MaSanPham", "SP_JEANS"),
+        Map.entry("MaBienThe", "BT00000223"),
+        Map.entry("KichCo", "S"),
+        Map.entry("MaDanhMuc", "DM000018"),
+        Map.entry("PhanLoaiVTON", "lower_body"),
+        Map.entry("ChieuDaiTrangPhuc", "DAI_CHAM_GOT"),
+        Map.entry("KieuDang", "SUONG_VUA"),
+        Map.entry("LoaiCapQuan", "CAP_CAO"),
+        Map.entry("LoaiHoaTiet", "VAI_TRON"),
+        Map.entry("TenMau", "Trắng"),
+        Map.entry("MaMauSac", "#FFFFFF"),
+        Map.entry("TieuLoaiTrangPhuc", "trousers"));
+
+    Map<String, Object> kakiBeige = Map.ofEntries(
+        Map.entry("MaSanPham", "SP_KAKI"),
+        Map.entry("MaBienThe", "BT00000301"),
+        Map.entry("KichCo", "M"),
+        Map.entry("MaDanhMuc", "DM000018"),
+        Map.entry("PhanLoaiVTON", "lower_body"),
+        Map.entry("ChieuDaiTrangPhuc", "DAI_CHAM_GOT"),
+        Map.entry("KieuDang", "SUONG_VUA"),
+        Map.entry("LoaiCapQuan", "CAP_CAO"),
+        Map.entry("LoaiHoaTiet", "VAI_TRON"),
+        Map.entry("TenMau", "Be"),
+        Map.entry("MaMauSac", "#F5F5DC"),
+        Map.entry("TieuLoaiTrangPhuc", "trousers"));
+
+    when(db.one(contains("FROM SanPham p JOIN BienTheSanPham b"), eq("BT00000173"))).thenReturn(sweatshirtS);
+    when(db.one(contains("FROM SanPham p JOIN BienTheSanPham b"), eq("BT00000223"))).thenReturn(jeansWhite);
+    when(db.one(contains("FROM SanPham p JOIN BienTheSanPham b"), eq("BT00000301"))).thenReturn(kakiBeige);
+    when(db.rows(contains("SELECT MaDanhMucCha FROM DanhMuc"), any())).thenReturn(List.of(Map.of("MaDanhMucCha", "DM000001")));
+
+    // 3 size variants of the same (SP_JEANS, Trắng) + 2 size variants of (SP_KAKI, Be) where S is absent (M vs XXL)
+    when(db.rows(contains("FROM BienTheSanPham b JOIN SanPham p"), any(), any(), any(), any()))
+        .thenReturn(List.of(
+            Map.of("MaBienThe", "BT00000585", "MaSanPham", "SP_JEANS", "TenSanPham", "Quần Jeans Baggy Nam", "TenMau", "trắng ", "size", "M", "stock", 5, "price", new BigDecimal("450000"), "MaHinhAnh", "HA1"),
+            Map.of("MaBienThe", "BT00000479", "MaSanPham", "SP_JEANS", "TenSanPham", "Quần Jeans Baggy Nam", "TenMau", "Trắng", "size", "XXL", "stock", 9, "price", new BigDecimal("450000"), "MaHinhAnh", "HA1"),
+            Map.of("MaBienThe", "BT00000223", "MaSanPham", "SP_JEANS", "TenSanPham", "Quần Jeans Baggy Nam", "TenMau", "Trắng", "size", "S", "stock", 3, "price", new BigDecimal("450000"), "MaHinhAnh", "HA1"),
+            Map.of("MaBienThe", "BT00000309", "MaSanPham", "SP_KAKI", "TenSanPham", "Quần Kaki Nam", "TenMau", "Be", "size", "XXL", "stock", 10, "price", new BigDecimal("420000"), "MaHinhAnh", "HA2"),
+            Map.of("MaBienThe", "BT00000301", "MaSanPham", "SP_KAKI", "TenSanPham", "Quần Kaki Nam", "TenMau", "Be", "size", "M", "stock", 4, "price", new BigDecimal("420000"), "MaHinhAnh", "HA2")));
+
+    var recs = service.recommend("BT00000173", false);
+    assertEquals(2, recs.size(), "Phải gộp còn đúng 2 mẫu khác nhau thay vì 5 dòng trùng size");
+    assertTrue(recs.stream().anyMatch(r -> "BT00000223".equals(r.get("variantId")) && "S".equals(r.get("size"))),
+        "SP_JEANS phải chọn đúng biến thể size S khớp với áo đang thử");
+    assertTrue(recs.stream().anyMatch(r -> "BT00000301".equals(r.get("variantId")) && "M".equals(r.get("size"))),
+        "SP_KAKI không còn size S thì phải ưu tiên size M gần nhất thay vì XXL");
+  }
 }

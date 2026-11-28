@@ -3,6 +3,7 @@ package com.yofaso.shop.chat;
 import com.yofaso.shop.ai.MediaService;
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Problem;
+import com.yofaso.shop.common.VietnameseLabels;
 import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -601,7 +602,7 @@ public class ChatService {
         sb.append("- [").append(p.get("productId")).append("] ").append(p.get("name"))
             .append(" | Danh mục: ").append(p.get("categoryName"))
             .append(" | Chất liệu: ").append(p.get("material"))
-            .append(" | Form: ").append(p.get("fit"))
+            .append(" | Form: ").append(VietnameseLabels.label(p.get("fit")))
             .append(" | Giá: ").append(formatMoney(p.get("salePrice") != null ? p.get("salePrice") : p.get("minPrice")))
             .append(" | Size còn hàng: ").append(p.get("sizes"))
             .append(" | Màu: ").append(p.get("colors"))
@@ -623,7 +624,7 @@ public class ChatService {
       sb.append("=== KHUYẾN MÃI / VOUCHER ĐANG DIỄN RA ===\n");
       for (var km : promos) {
         sb.append("- Mã ").append(km.get("code")).append(": ").append(km.get("name"))
-            .append(" (").append(km.get("type")).append(" = ").append(km.get("value"))
+            .append(" (").append(VietnameseLabels.label(km.get("type"))).append(" = ").append(km.get("value"))
             .append(", đơn tối thiểu ").append(formatMoney(km.get("minOrder"))).append(")\n");
       }
       sb.append("\n");
@@ -641,8 +642,8 @@ public class ChatService {
         var u = userRows.getFirst();
         sb.append("=== HỒ SƠ KHÁCH HÀNG ĐANG ĐĂNG NHẬP ===\n");
         sb.append("- Tên: ").append(u.get("HoVaTen"))
-            .append(" | Giới tính: ").append(u.get("GioiTinh"))
-            .append(" | Hạng thành viên: ").append(u.get("HangThanhVien"))
+            .append(" | Giới tính: ").append(VietnameseLabels.label(u.get("GioiTinh")))
+            .append(" | Hạng thành viên: ").append(VietnameseLabels.label(u.get("HangThanhVien")))
             .append(" | Điểm thưởng: ").append(u.get("DiemTichLuy")).append("\n\n");
       }
 
@@ -662,15 +663,22 @@ public class ChatService {
                 userId);
         if (!orders.isEmpty()) {
           sb.append("=== ĐƠN HÀNG GẦN NHẤT CỦA KHÁCH ===\n");
+          var cleanOrders = new ArrayList<Map<String, Object>>();
           for (var o : orders) {
+            String statusVn = VietnameseLabels.label(o.get("status"));
+            String paymentStatusVn = VietnameseLabels.label(o.get("paymentStatus"));
+            String paymentMethodVn = VietnameseLabels.label(o.get("paymentMethod"));
             sb.append("- Mã đơn ").append(o.get("orderId"))
-                .append(" | Trạng thái: ").append(o.get("status"))
-                .append(" | Thanh toán: ").append(o.get("paymentStatus"))
-                .append(" (").append(o.get("paymentMethod")).append(")")
+                .append(" | Trạng thái: ").append(statusVn)
+                .append(" | Thanh toán: ").append(paymentStatusVn)
+                .append(" (").append(paymentMethodVn).append(")")
                 .append(" | Tổng: ").append(formatMoney(o.get("total"))).append("\n");
+            var copy = new LinkedHashMap<>(o);
+            copy.put("statusLabel", statusVn);
+            cleanOrders.add(copy);
           }
           sb.append("\n");
-          attachments.put("orders", orders);
+          attachments.put("orders", cleanOrders);
         }
       }
 
@@ -808,7 +816,8 @@ public class ChatService {
         }
         var o = orders.getFirst();
         yield "Đơn hàng gần nhất " + o.get("orderId") + " hiện đang ở trạng thái "
-            + o.get("status") + " (thanh toán: " + o.get("paymentStatus")
+            + VietnameseLabels.label(o.get("status")).toLowerCase(Locale.ROOT)
+            + " (thanh toán: " + VietnameseLabels.label(o.get("paymentStatus")).toLowerCase(Locale.ROOT)
             + ", tổng thanh toán: " + formatMoney(o.get("total")) + ").";
       }
       case "KHUYEN_MAI_HOI_VIEN" -> {

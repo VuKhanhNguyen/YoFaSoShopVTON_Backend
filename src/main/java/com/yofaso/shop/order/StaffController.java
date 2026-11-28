@@ -255,8 +255,14 @@ public class StaffController {
             + "b.SoLuongTonKho AS stock,b.ViTriGiaKe AS shelf,b.TrangThai AS status,"
             + "p.TenSanPham AS productName,p.TenSanPham AS name,p.MaDanhMuc AS categoryId,p.PhanLoaiVTON AS vtonCategory,"
             + "(SELECT CONCAT('/api/v1/catalog/images/', h.MaHinhAnh, '/content?kind=original') FROM HinhAnhSanPham h"
-            + " WHERE h.MaSanPham=p.MaSanPham AND (h.MaMauSac=b.MaMauSac OR h.LaAnhDaiDien=1)"
-            + " ORDER BY (h.MaMauSac=b.MaMauSac) DESC, h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC LIMIT 1) AS productImageUrl "
+            + " WHERE h.MaSanPham=p.MaSanPham"
+            + " ORDER BY"
+            + "   (COALESCE(h.DuongDanAnhGoc,'') NOT LIKE '%--ref%' AND h.MaMauSac=b.MaMauSac) DESC,"
+            + "   (COALESCE(h.DuongDanAnhGoc,'') NOT LIKE '%--ref%' AND COALESCE(b.MaMauSac,'') <> ''"
+            + "     AND SUBSTRING_INDEX(COALESCE(h.MaMauSac,''), ',', 1) = SUBSTRING_INDEX(COALESCE(b.MaMauSac,''), ',', 1)) DESC,"
+            + "   (h.MaMauSac=b.MaMauSac) DESC,"
+            + "   (COALESCE(h.DuongDanAnhGoc,'') NOT LIKE '%--ref%') DESC,"
+            + "   h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC, h.MaHinhAnh ASC LIMIT 1) AS productImageUrl "
             + "FROM BienTheSanPham b JOIN SanPham p ON p.MaSanPham=b.MaSanPham ";
     var exact = db.rows(selectSql + "WHERE b.MaQuanLyHangHoa=? OR b.MaBienThe=? LIMIT 1", clean, clean);
     if (!exact.isEmpty()) {
@@ -975,41 +981,51 @@ public class StaffController {
   public List<Map<String, Object>> adminAuditLogs(
       @RequestParam(defaultValue = "0") int page,
       @RequestParam(defaultValue = "100") int size) {
-    return db.rows(
-        "SELECT log.id, log.time, log.actor, log.action, log.reason "
-            + "FROM ("
-            + "  SELECT b.MaBienDong AS id, "
-            + "         DATE_FORMAT(b.NgayThucHien, '%d/%m/%Y %H:%i') AS time, "
-            + "         CONCAT(COALESCE(u.HoVaTen, u.TenDangNhap, 'Thủ kho'), ' · ', COALESCE(b.MaNhanVienThucHien, 'Hệ thống')) AS actor, "
-            + "         CONCAT('Biến động kho [', b.LoaiBienDong, ']: ', (CASE WHEN b.SoLuongThayDoi > 0 THEN '+' ELSE '' END), b.SoLuongThayDoi, ' cái') AS action, "
-            + "         CONCAT('Mã SKU: ', COALESCE(bt.MaQuanLyHangHoa, b.MaBienThe), ' · Lý do: ', COALESCE(b.GhiChu, 'Cân bằng tồn kho')) AS reason, "
-            + "         b.NgayThucHien AS sortTime "
-            + "  FROM BienDongKho b "
-            + "  LEFT JOIN NguoiDung u ON u.MaNguoiDung = b.MaNhanVienThucHien "
-            + "  LEFT JOIN BienTheSanPham bt ON bt.MaBienThe = b.MaBienThe "
-            + "  UNION ALL "
-            + "  SELECT c.MaCaLamViec AS id, "
-            + "         DATE_FORMAT(COALESCE(c.ThoiGianDongCa, c.ThoiGianMoCa), '%d/%m/%Y %H:%i') AS time, "
-            + "         CONCAT(COALESCE(u.HoVaTen, u.TenDangNhap, 'Thu ngân'), ' · ', c.MaThuNgan) AS actor, "
-            + "         CONCAT('Quản lý ca POS [', c.TrangThaiCa, ']') AS action, "
-            + "         CONCAT('Đầu ca: ', FORMAT(c.TienMatDauCa, 0), 'đ · Thực tế đếm: ', COALESCE(CONCAT(FORMAT(c.TienMatKiemDemThucTe, 0), 'đ'), 'Chưa kết ca'), ' · ', COALESCE(c.GhiChuKetCa, '')) AS reason, "
-            + "         COALESCE(c.ThoiGianDongCa, c.ThoiGianMoCa) AS sortTime "
-            + "  FROM CaLamViecThuNgan c "
-            + "  LEFT JOIN NguoiDung u ON u.MaNguoiDung = c.MaThuNgan "
-            + "  UNION ALL "
-            + "  SELECT d.MaDonHang AS id, "
-            + "         DATE_FORMAT(d.NgayCapNhat, '%d/%m/%Y %H:%i') AS time, "
-            + "         CONCAT(COALESCE(u.HoVaTen, 'Khách hàng / Hệ thống'), ' · ', COALESCE(d.MaThuNgan, d.MaNguoiDung, 'Hệ thống')) AS actor, "
-            + "         CONCAT('Cập nhật đơn hàng [', d.TrangThaiDonHang, ']') AS action, "
-            + "         CONCAT('Kênh: ', d.KenhBanHang, ' · Phương thức: ', d.PhuongThucThanhToan, ' · ', COALESCE(d.GhiChuDonHang, '')) AS reason, "
-            + "         d.NgayCapNhat AS sortTime "
-            + "  FROM DonHang d "
-            + "  LEFT JOIN NguoiDung u ON u.MaNguoiDung = COALESCE(d.MaThuNgan, d.MaNguoiDung) "
-            + "  WHERE d.TrangThaiDonHang IN ('DA_HUY', 'TRA_HANG', 'HOAN_TAT') "
-            + ") AS log "
-            + "ORDER BY log.sortTime DESC LIMIT ? OFFSET ?",
-        size,
-        Db.offset(page, size));
+    var rows =
+        db.rows(
+            "SELECT log.id, log.time, log.actor, log.action, log.reason "
+                + "FROM ("
+                + "  SELECT b.MaBienDong AS id, "
+                + "         DATE_FORMAT(b.NgayThucHien, '%d/%m/%Y %H:%i') AS time, "
+                + "         CONCAT(COALESCE(u.HoVaTen, u.TenDangNhap, 'Thủ kho'), ' · ', COALESCE(b.MaNhanVienThucHien, 'Hệ thống')) AS actor, "
+                + "         CONCAT('Biến động kho [', b.LoaiBienDong, ']: ', (CASE WHEN b.SoLuongThayDoi > 0 THEN '+' ELSE '' END), b.SoLuongThayDoi, ' cái') AS action, "
+                + "         CONCAT('Mã SKU: ', COALESCE(bt.MaQuanLyHangHoa, b.MaBienThe), ' · Lý do: ', COALESCE(b.GhiChu, 'Cân bằng tồn kho')) AS reason, "
+                + "         b.NgayThucHien AS sortTime "
+                + "  FROM BienDongKho b "
+                + "  LEFT JOIN NguoiDung u ON u.MaNguoiDung = b.MaNhanVienThucHien "
+                + "  LEFT JOIN BienTheSanPham bt ON bt.MaBienThe = b.MaBienThe "
+                + "  UNION ALL "
+                + "  SELECT c.MaCaLamViec AS id, "
+                + "         DATE_FORMAT(COALESCE(c.ThoiGianDongCa, c.ThoiGianMoCa), '%d/%m/%Y %H:%i') AS time, "
+                + "         CONCAT(COALESCE(u.HoVaTen, u.TenDangNhap, 'Thu ngân'), ' · ', c.MaThuNgan) AS actor, "
+                + "         CONCAT('Quản lý ca POS [', c.TrangThaiCa, ']') AS action, "
+                + "         CONCAT('Đầu ca: ', FORMAT(c.TienMatDauCa, 0), 'đ · Thực tế đếm: ', COALESCE(CONCAT(FORMAT(c.TienMatKiemDemThucTe, 0), 'đ'), 'Chưa kết ca'), ' · ', COALESCE(c.GhiChuKetCa, '')) AS reason, "
+                + "         COALESCE(c.ThoiGianDongCa, c.ThoiGianMoCa) AS sortTime "
+                + "  FROM CaLamViecThuNgan c "
+                + "  LEFT JOIN NguoiDung u ON u.MaNguoiDung = c.MaThuNgan "
+                + "  UNION ALL "
+                + "  SELECT d.MaDonHang AS id, "
+                + "         DATE_FORMAT(d.NgayCapNhat, '%d/%m/%Y %H:%i') AS time, "
+                + "         CONCAT(COALESCE(u.HoVaTen, 'Khách hàng / Hệ thống'), ' · ', COALESCE(d.MaThuNgan, d.MaNguoiDung, 'Hệ thống')) AS actor, "
+                + "         CONCAT('Cập nhật đơn hàng [', d.TrangThaiDonHang, ']') AS action, "
+                + "         CONCAT('Kênh: ', d.KenhBanHang, ' · Phương thức: ', d.PhuongThucThanhToan, ' · ', COALESCE(d.GhiChuDonHang, '')) AS reason, "
+                + "         d.NgayCapNhat AS sortTime "
+                + "  FROM DonHang d "
+                + "  LEFT JOIN NguoiDung u ON u.MaNguoiDung = COALESCE(d.MaThuNgan, d.MaNguoiDung) "
+                + "  WHERE d.TrangThaiDonHang IN ('DA_HUY', 'TRA_HANG', 'HOAN_TAT') "
+                + ") AS log "
+                + "ORDER BY log.sortTime DESC LIMIT ? OFFSET ?",
+            size,
+            Db.offset(page, size));
+    return rows.stream()
+        .map(
+            r -> {
+              var copy = new LinkedHashMap<>(r);
+              copy.put("action", VietnameseLabels.replaceCodes(Db.text(r, "action")));
+              copy.put("reason", VietnameseLabels.replaceCodes(Db.text(r, "reason")));
+              return (Map<String, Object>) copy;
+            })
+        .toList();
   }
 
   /** Thống kê doanh thu theo ngày và kênh bán hàng từ bảng DonHang. */
@@ -1263,13 +1279,14 @@ public class StaffController {
 
     var topCombos =
         db.rows(
-            "SELECT p.MaBienThe AS mainVariantId, g.MaBienTheGoiY AS recVariantId,"
+            "SELECT s1.MaSanPham AS mainProductId, s2.MaSanPham AS recProductId,"
+                + " MIN(p.MaBienThe) AS mainVariantId, MIN(g.MaBienTheGoiY) AS recVariantId,"
                 + " s1.TenSanPham AS mainProductName, s2.TenSanPham AS recProductName,"
-                + " COALESCE(b1.GiaKhuyenMai, b1.GiaNiemYet) AS mainPrice,"
-                + " COALESCE(b2.GiaKhuyenMai, b2.GiaNiemYet) AS recPrice,"
+                + " MIN(COALESCE(b1.GiaKhuyenMai, b1.GiaNiemYet)) AS mainPrice,"
+                + " MIN(COALESCE(b2.GiaKhuyenMai, b2.GiaNiemYet)) AS recPrice,"
                 + " ROUND(AVG(g.DiemSauKhiPhoiKem), 0) AS avgProjectedScore,"
-                + " COUNT(*) AS suggestedCount,"
-                + " SUM(CASE WHEN g.TrangThaiTuongTac='DA_MUA' THEN 1 ELSE 0 END) AS purchasedCount,"
+                + " COUNT(DISTINCT g.MaPhienThuDo) AS suggestedCount,"
+                + " COUNT(DISTINCT CASE WHEN g.TrangThaiTuongTac='DA_MUA' THEN g.MaPhienThuDo END) AS purchasedCount,"
                 + " (SELECT CONCAT('/api/v1/catalog/images/', h.MaHinhAnh, '/content?kind=original') FROM HinhAnhSanPham h WHERE h.MaSanPham=s1.MaSanPham ORDER BY h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC LIMIT 1) AS mainImageUrl,"
                 + " (SELECT CONCAT('/api/v1/catalog/images/', h.MaHinhAnh, '/content?kind=original') FROM HinhAnhSanPham h WHERE h.MaSanPham=s2.MaSanPham ORDER BY h.LaAnhDaiDien DESC, h.ThuTuHienThi ASC LIMIT 1) AS recImageUrl"
                 + " FROM GoiYPhoiDo g"
@@ -1279,8 +1296,8 @@ public class StaffController {
                 + " JOIN BienTheSanPham b2 ON b2.MaBienThe = g.MaBienTheGoiY"
                 + " JOIN SanPham s2 ON s2.MaSanPham = b2.MaSanPham"
                 + " WHERE p.ThoiGianKhoiTao >= CURRENT_TIMESTAMP - INTERVAL ? DAY"
-                + " GROUP BY p.MaBienThe, g.MaBienTheGoiY, s1.TenSanPham, s2.TenSanPham, b1.GiaKhuyenMai, b1.GiaNiemYet, b2.GiaKhuyenMai, b2.GiaNiemYet, s1.MaSanPham, s2.MaSanPham"
-                + " ORDER BY purchasedCount DESC, suggestedCount DESC, avgProjectedScore DESC LIMIT 5",
+                + " GROUP BY s1.MaSanPham, s2.MaSanPham, s1.TenSanPham, s2.TenSanPham"
+                + " ORDER BY purchasedCount DESC, suggestedCount DESC, avgProjectedScore DESC, s1.MaSanPham ASC, s2.MaSanPham ASC LIMIT 5",
             windowDays);
 
     var funnel = new ArrayList<Map<String, Object>>();

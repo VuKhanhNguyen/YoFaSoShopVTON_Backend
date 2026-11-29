@@ -50,7 +50,12 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
       {"PROCESSING","Đang xử lý"},{"COMPLETED","Hoàn tất"},{"FAILED","Thất bại"},{"CANCELLED","Đã hủy"},{"PENDING_SUBMIT","Chờ gửi AI"},{"RECONCILING","Đang đối soát"},{"SYNC_FAILED","Đồng bộ thất bại"},
       {"short_sleeved_shirt","Áo tay ngắn"},{"long_sleeved_shirt","Áo tay dài"},{"shirt","Áo"},{"short_sleeved_outwear","Áo khoác tay ngắn"},{"long_sleeved_outwear","Áo khoác tay dài"},
       {"vest","Áo không tay"},{"sling","Áo hai dây"},{"shorts","Quần ngắn"},{"trousers","Quần dài"},{"skirt","Chân váy"},
-      {"short_sleeved_dress","Đầm tay ngắn"},{"long_sleeved_dress","Đầm tay dài"},{"vest_dress","Đầm không tay"},{"sling_dress","Đầm hai dây"}
+      {"short_sleeved_dress","Đầm tay ngắn"},{"long_sleeved_dress","Đầm tay dài"},{"vest_dress","Đầm không tay"},{"sling_dress","Đầm hai dây"},
+      {"TIEN_MAT","Tiền mặt"},{"CHUYEN_KHOAN","Chuyển khoản ngân hàng"},{"VIETQR_SHOP_TAI_CUA","VietQR Shop tại điểm giao"},
+      {"CHO_THU_NGAN_XAC_NHAN","Chờ thu ngân xác nhận"},{"DA_QUYET_TOAN","Đã quyết toán"},{"TU_CHOI","Từ chối — yêu cầu nộp lại"},
+      {"CHO_XU_LY_LOI","Chờ xử lý hàng lỗi"},{"PHUC_HOI_TON_KHO","Đã sửa & nhập lại kho bán"},{"DA_THANH_LY","Đã thanh lý"},{"DA_XUAT_HUY","Đã xuất hủy"},
+      {"HEN_LAI","Hẹn giao lại"},{"HOAN_TRA","Hoàn trả về kho"},
+      {"KHONG_NGHE_MAY","Khách không nghe máy"},{"HEN_GIAO_LAI","Khách hẹn giao lại"},{"SAI_DIA_CHI","Sai địa chỉ giao hàng"},{"TU_CHOI_NHAN","Khách từ chối nhận hàng"}
     };
     for(var pair:other) labels.put(pair[0],pair[1]);
     LABELS=Collections.unmodifiableMap(labels);
@@ -81,7 +86,7 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
     if(!(value instanceof Map<?,?> map)) return value;
     var result=new LinkedHashMap<String,Object>();
     map.forEach((key,item) -> result.put(key.toString(),decorate(item)));
-    for(String key:List.of("fit","waist","length","pattern","vtonCategory","subtype","status","paymentStatus","paymentMethod","channel","membership","tier","rank","sentiment","stage","gender","frame","size","type")) {
+    for(String key:List.of("fit","waist","length","pattern","vtonCategory","subtype","status","paymentStatus","paymentMethod","method","collectedMethod","settlementStatus","disposition","channel","membership","tier","rank","sentiment","stage","gender","frame","size","type")) {
       Object code=map.get(key);
       if(code instanceof String && LABELS.containsKey(code)) result.put(key+"Label",LABELS.get(code));
     }

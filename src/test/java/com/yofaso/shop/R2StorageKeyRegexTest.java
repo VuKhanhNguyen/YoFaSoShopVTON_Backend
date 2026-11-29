@@ -13,6 +13,7 @@ class R2StorageKeyRegexTest {
   private final Pattern tryonPattern = Pattern.compile("tryon/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png");
   private final Pattern chatPattern = Pattern.compile("chat/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png");
   private final Pattern reviewPattern = Pattern.compile("reviews/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png");
+  private final Pattern podPattern = Pattern.compile("pod/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png");
 
   @Test
   void testTryOnKeyValid() {
@@ -26,6 +27,9 @@ class R2StorageKeyRegexTest {
     assertTrue(reviewPattern.matcher("reviews/SP00000025/DG00000006--550e8400abcd.png").matches());
     assertFalse(reviewPattern.matcher("reviews/../escape.png").matches());
     assertFalse(reviewPattern.matcher("reviews/SP00000025/photo.jpg").matches());
+    assertTrue(podPattern.matcher("pod/DH00000026/pod-550e8400abcd.png").matches());
+    assertFalse(podPattern.matcher("pod/../escape.png").matches());
+    assertFalse(podPattern.matcher("pod/DH00000026/photo.jpg").matches());
   }
 
   @Test

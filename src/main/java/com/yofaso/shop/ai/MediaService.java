@@ -32,6 +32,7 @@ public class MediaService {
   private final Path cacheDir;
   private final Path chatDir;
   private final Path reviewDir;
+  private final Path podDir;
   private final Db db;
   private final AiClient ai;
   private final R2Storage r2;
@@ -50,6 +51,8 @@ public class MediaService {
     Files.createDirectories(this.chatDir);
     this.reviewDir = this.root.resolve("review-cache");
     Files.createDirectories(this.reviewDir);
+    this.podDir = this.root.resolve("pod-cache");
+    Files.createDirectories(this.podDir);
     this.db = db;
     this.ai = ai;
     this.r2 = r2;
@@ -811,5 +814,62 @@ public class MediaService {
       return bytes;
     }
     throw new Problem(404, "NOT_FOUND", "Không tìm thấy ảnh chat.");
+  }
+
+  /** Chuẩn hóa ảnh bằng chứng giao hàng (POD) sạch EXIF/GPS, lưu R2 private pod/{orderId}/ và cache local. */
+  public String savePodImage(String orderId, byte[] rawBytes) {
+    Problem.require(rawBytes != null && rawBytes.length > 0 && rawBytes.length <= 15 * 1024 * 1024,
+        413, "FILE_TOO_LARGE", "Ảnh bằng chứng giao hàng không được rỗng và tối đa 15 MB.");
+    String safeOrder = (orderId == null ? "" : orderId.replaceAll("[^A-Za-z0-9_-]", ""));
+    Problem.require(!safeOrder.isBlank() && safeOrder.length() <= 30,
+        422, "ORDER_ID_INVALID", "Mã đơn hàng lưu ảnh POD không hợp lệ.");
+
+    byte[] pngBytes = normalizeUploadedImage(rawBytes, 1280, "Ảnh bằng chứng giao hàng");
+    String uuid = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    String key = "pod/" + safeOrder + "/pod-" + uuid + ".png";
+    try {
+      Files.write(podDir.resolve(Idempotency.hash(key) + ".png"), pngBytes);
+    } catch (IOException e) {
+      throw new Problem(503, "STORAGE_UNAVAILABLE", "Chưa lưu được bản sao ảnh POD trên đĩa.");
+    }
+    if (r2 != null && r2.isConfigured()) {
+      try {
+        r2.upload(key, pngBytes);
+      } catch (Exception e) {
+        log.warn("Không upload được ảnh POD {} lên R2 (giữ bản local): {}", key, e.getMessage());
+      }
+    }
+    return key;
+  }
+
+  /** Đọc ảnh bằng chứng giao hàng từ local cache trước, fallback tải từ R2 private bucket. */
+  public byte[] readPodImage(String key) {
+    Problem.require(key != null && key.matches("pod/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png") && !key.contains(".."),
+        422, "POD_IMAGE_KEY_INVALID", "Đường dẫn ảnh bằng chứng giao hàng không hợp lệ.");
+    Path cached = podDir.resolve(Idempotency.hash(key) + ".png");
+    if (Files.isRegularFile(cached)) {
+      try {
+        return Files.readAllBytes(cached);
+      } catch (IOException ignored) {}
+    }
+    if (r2 != null && r2.isConfigured()) {
+      byte[] bytes = r2.get(key);
+      try {
+        Files.write(cached, bytes);
+      } catch (IOException ignored) {}
+      return bytes;
+    }
+    throw new Problem(404, "NOT_FOUND", "Không tìm thấy ảnh bằng chứng giao hàng.");
+  }
+
+  /** Xóa ảnh POD khỏi local cache và R2 private khi Admin mở lại đơn giao nhầm. */
+  public void deletePodImage(String key) {
+    if (key == null || key.isBlank()) return;
+    try {
+      Files.deleteIfExists(podDir.resolve(Idempotency.hash(key) + ".png"));
+    } catch (IOException ignored) {}
+    if (r2 != null && r2.isConfigured()) {
+      r2.delete(key);
+    }
   }
 }

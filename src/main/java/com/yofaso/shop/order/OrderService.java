@@ -37,6 +37,7 @@ public class OrderService {
           + " AND NgayTao <= CURRENT_TIMESTAMP - INTERVAL 15 MINUTE) AS paymentExpired,"
           + " TienGiamGia AS discount,PhiVanChuyen AS shippingFee,SoTienThuHo AS"
           + " collectAmount,MaNguoiGiaoHang AS shipperId,MaKhuyenMai AS promotionId,GhiChuDonHang AS orderNote,"
+          + " AnhBangChungGiaoHang AS podKey,ThoiGianThanhToan AS paidAt,NgayCapNhat AS updatedAt,"
           + " (TrangThaiDonHang='TRA_HANG' AND NOT EXISTS (SELECT 1 FROM BienDongKho b"
           + " WHERE b.MaThamChieu=DonHang.MaDonHang AND (b.LoaiBienDong='NHAP_KHO_HANG_HOAN'"
           + " OR b.GhiChu='Hàng hoàn lỗi - chuyển kho chờ thanh lý')"
@@ -99,7 +100,32 @@ public class OrderService {
     row.put("subtotal", subtotal);
     row.put(
         "total", subtotal.subtract(Db.money(row, "discount")).add(Db.money(row, "shippingFee")));
+    enrichDeliveryMeta(row);
     return row;
+  }
+
+  /** Chuẩn hóa đường dẫn ảnh POD bảo mật và phương thức thực thu khi giao hàng (không lộ key nội bộ R2). */
+  public void enrichDeliveryMeta(Map<String, Object> row) {
+    if (row == null) return;
+    String id = Db.text(row, "orderId");
+    String podKey = Db.text(row, "podKey");
+    row.put("hasPodPhoto", !podKey.isBlank());
+    row.put("podPhotoUrl", podKey.isBlank() ? null : "/api/v1/orders/" + id + "/pod-photo");
+    row.remove("podKey");
+    Map<String, Object> doorQr = null;
+    try {
+      if (db.runtime() != null && !id.isBlank()) {
+        doorQr = db.runtime().findById("doorvietqr", id);
+      }
+    } catch (Exception ignored) {}
+    if (doorQr != null) {
+      row.put("collectedViaVietQr", true);
+      row.put("collectedMethod", "VIETQR_SHOP_TAI_CUA");
+    } else if ("HOAN_TAT".equals(row.get("status"))
+        && "COD_TIEN_MAT_KHI_NHAN".equals(row.get("paymentMethod"))) {
+      row.put("collectedViaVietQr", false);
+      row.put("collectedMethod", "TIEN_MAT");
+    }
   }
 
   /** Lịch sử đơn của khách kèm snapshot dòng hàng, ảnh đúng biến thể màu và tổng tiền tính từ DB. */
@@ -136,6 +162,7 @@ public class OrderService {
       r.put("subtotal", subtotal);
       r.put(
           "total", subtotal.subtract(Db.money(r, "discount")).add(Db.money(r, "shippingFee")));
+      enrichDeliveryMeta(r);
     }
     return rows;
   }
@@ -211,9 +238,14 @@ public class OrderService {
     String id = keys.resourceId(actor, scope, key, "DH");
     String method = pos ? "TIEN_MAT_TAI_QUAY" : "COD_TIEN_MAT_KHI_NHAN";
     boolean isVietQr = false;
-    if (!pos && b.paymentMethod() != null) {
-      if ("VIETQR".equalsIgnoreCase(b.paymentMethod())
-          || "VIETQR_CHUYEN_KHOAN_ONLINE".equalsIgnoreCase(b.paymentMethod())) {
+    if (b.paymentMethod() != null) {
+      String reqMethod = b.paymentMethod().trim().toUpperCase(Locale.ROOT);
+      if (pos) {
+        if (Set.of("VIETQR", "QR", "CARD", "VIETQR_TAI_QUAY").contains(reqMethod)) {
+          method = "VIETQR_TAI_QUAY";
+          isVietQr = true;
+        }
+      } else if (Set.of("VIETQR", "QR", "VIETQR_CHUYEN_KHOAN_ONLINE").contains(reqMethod)) {
         method = "VIETQR_CHUYEN_KHOAN_ONLINE";
         isVietQr = true;
       }
@@ -726,6 +758,18 @@ public class OrderService {
         409,
         "ORDER_STATE_INVALID",
         "Không thể hủy/nhận hoàn ở trạng thái này.");
+    if (returned && "HOAN_TAT".equals(state)) {
+      long canReturnCompleted =
+          db.count(
+              "SELECT COUNT(*) FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro"
+                  + " WHERE nv.MaNguoiDung=? AND v.TenVaiTro IN ('ROLE_SHOP_ADMIN','ROLE_STAFF_CASHIER')",
+              actor);
+      Problem.require(
+          canReturnCompleted > 0,
+          403,
+          "RETURN_REQUIRES_APPROVAL",
+          "Đơn đã giao hoàn tất cần Chủ shop hoặc Thu ngân quầy duyệt đổi trả trước khi kho nhận hoàn.");
+    }
     if (restock) {
       for (var line :
           db.rows(
@@ -741,15 +785,42 @@ public class OrderService {
     } else {
       for (var line :
           db.rows(
-              "SELECT MaBienThe,SoLuong FROM ChiTietDonHang WHERE MaDonHang=? ORDER BY MaBienThe",
-              id))
+              "SELECT c.MaBienThe,c.SoLuong,c.TenSanPhamLucDatHang,c.TenMauLucDatHang,c.KichCoLucDatHang,b.MaQuanLyHangHoa"
+                  + " FROM ChiTietDonHang c LEFT JOIN BienTheSanPham b ON b.MaBienThe=c.MaBienThe"
+                  + " WHERE c.MaDonHang=? ORDER BY c.MaBienThe",
+              id)) {
+        String variantId = Db.text(line, "MaBienThe");
+        int qty = ((Number) line.get("SoLuong")).intValue();
         stock.move(
-            Db.text(line, "MaBienThe"),
+            variantId,
             0,
             "NHAP_KHO_HANG_HOAN",
             id,
             actor,
             "Hàng hoàn lỗi - chuyển kho chờ thanh lý");
+        if (db.runtime() != null) {
+          String dmgId = "HL-" + id + "-" + variantId;
+          if (db.runtime().findById("damageditems", dmgId) == null) {
+            db.runtime()
+                .put(
+                    "damageditems",
+                    dmgId,
+                    com.yofaso.shop.common.RuntimeState.row(
+                        "id", dmgId,
+                        "orderId", id,
+                        "variantId", variantId,
+                        "sku", Db.text(line, "MaQuanLyHangHoa"),
+                        "productName", Db.text(line, "TenSanPhamLucDatHang"),
+                        "colorName", Db.text(line, "TenMauLucDatHang"),
+                        "size", Db.text(line, "KichCoLucDatHang"),
+                        "quantity", qty,
+                        "disposition", "CHO_XU_LY_LOI",
+                        "recordedBy", actor,
+                        "recordedAt", java.time.Instant.now().toString(),
+                        "note", "Hàng hoàn lỗi - chuyển kho chờ thanh lý"));
+          }
+        }
+      }
     }
     db.exec("UPDATE DonHang SET TrangThaiDonHang=?,SoTienThuHo=0 WHERE MaDonHang=?", target, id);
     if (returned && "HOAN_TAT".equals(state) && o.get("MaNguoiDung") != null) {
@@ -813,7 +884,8 @@ public class OrderService {
     int soLanGiao = ((Number) o.getOrDefault("SoLanGiao", 0)).intValue();
     boolean shouldReturn = soLanGiao >= 3 || "TU_CHOI_NHAN".equals(reason);
     String targetStatus = shouldReturn ? "TRA_HANG" : "DANG_GIAO_HANG";
-    String fullNote = (note != null && !note.isBlank()) ? note : reason;
+    String reasonLabel = com.yofaso.shop.common.VietnameseLabels.label(reason);
+    String fullNote = (note != null && !note.isBlank()) ? note : reasonLabel;
     db.exec(
         "UPDATE DonHang SET TrangThaiDonHang=?, SoLanGiao=SoLanGiao+?, GhiChuDonHang=? WHERE MaDonHang=?",
         targetStatus,
@@ -823,6 +895,53 @@ public class OrderService {
     db.audit(actor, "ORDER_DELIVERY_FAILED", id);
     if (o.get("MaNguoiDung") != null) {
       notice(Db.text(o, "MaNguoiDung"), id, "Đơn giao chưa thành công: " + fullNote);
+    }
+    if (shouldReturn) {
+      notifyRole(
+          "ROLE_STAFF_WAREHOUSE",
+          "Kiện hàng hoàn #" + id + " chờ tiếp nhận",
+          "Shipper chuyển hoàn đơn #" + id + " (" + fullNote + "). Vui lòng kiểm định khi nhận kiện tại kho.",
+          "DON_HANG",
+          "/warehouse/fulfillment?tab=handover");
+      notifyRole(
+          "ROLE_SHOP_ADMIN",
+          "Đơn #" + id + " chuyển trạng thái trả hàng",
+          "Đơn #" + id + " chuyển hoàn về kho (" + fullNote + ").",
+          "DON_HANG",
+          "/admin/dashboard?tab=operations&order=" + id);
+    }
+    return detail(id);
+  }
+
+  /** Hoàn tất giao hàng kèm khóa ảnh POD R2 private và ghi nhận phương thức khách thanh toán thực tế tại cửa. */
+  @Transactional
+  public Map<String, Object> deliverOrder(
+      String id, String actor, String podKey, String collectedMethod, String transferRef) {
+    var result = transition(id, actor, "deliver", null);
+    if (podKey != null && !podKey.isBlank()) {
+      db.exec("UPDATE DonHang SET AnhBangChungGiaoHang=? WHERE MaDonHang=?", podKey, id);
+    }
+    if (collectedMethod != null
+        && Set.of("VIETQR", "VIETQR_SHOP", "VIETQR_SHOP_TAI_CUA")
+            .contains(collectedMethod.trim().toUpperCase(Locale.ROOT))) {
+      String cleanRef = transferRef == null ? "" : transferRef.trim();
+      if (!cleanRef.isBlank()) {
+        db.exec(
+            "UPDATE DonHang SET MaGiaoDichNgoai=COALESCE(MaGiaoDichNgoai, ?) WHERE MaDonHang=?",
+            cleanRef,
+            id);
+      }
+      if (db.runtime() != null) {
+        db.runtime()
+            .put(
+                "doorvietqr",
+                id,
+                com.yofaso.shop.common.RuntimeState.row(
+                    "orderId", id,
+                    "shipperId", actor,
+                    "transferRef", cleanRef,
+                    "recordedAt", java.time.Instant.now().toString()));
+      }
     }
     return detail(id);
   }
@@ -886,7 +1005,7 @@ public class OrderService {
             "Không phải đơn bạn đang giao.");
         db.exec(
             "UPDATE DonHang SET"
-                + " TrangThaiDonHang='HOAN_TAT',TrangThaiThanhToan='DA_THANH_TOAN',ThoiGianThanhToan=COALESCE(ThoiGianThanhToan,CURRENT_TIMESTAMP),SoTienThuHo=0"
+                + " TrangThaiDonHang='HOAN_TAT',TrangThaiThanhToan='DA_THANH_TOAN',ThoiGianThanhToan=COALESCE(ThoiGianThanhToan,CURRENT_TIMESTAMP)"
                 + " WHERE MaDonHang=?",
             id);
         db.exec("UPDATE NguoiDung_KhuyenMai SET TrangThai='DA_DUNG' WHERE MaDonHangDaDung=?", id);
@@ -894,6 +1013,25 @@ public class OrderService {
           String owner = Db.text(o, "MaNguoiDung");
           markSuggestionsPurchased(owner, id, null);
           awardOrderLoyalty(owner, id);
+        }
+      }
+      case "unassign" -> {
+        Problem.require(
+            state.equals("DANG_GIAO_HANG"),
+            409,
+            "ORDER_STATE_INVALID",
+            "Chỉ có thể thu hồi kiện đang ở trạng thái Đang giao hàng (chưa hoàn tất hoặc chuyển hoàn).");
+        String oldShipper = Db.text(o, "MaNguoiGiaoHang");
+        db.exec(
+            "UPDATE DonHang SET TrangThaiDonHang='DANG_DONG_GOI',MaNguoiGiaoHang=NULL,SoLanGiao=GREATEST(0,SoLanGiao-1) WHERE MaDonHang=?",
+            id);
+        if (!oldShipper.isBlank()) {
+          noticeDirect(
+              oldShipper,
+              "Thu hồi kiện bàn giao #" + id,
+              "Kho đã thu hồi kiện hàng #" + id + " khỏi lộ trình của bạn để điều phối lại.",
+              "DON_HANG",
+              "/shipper/deliveries");
         }
       }
       case "failed" -> {
@@ -918,10 +1056,77 @@ public class OrderService {
         case "pack" -> "Đơn hàng #" + id + " đã được xác nhận và đang được kho đóng gói.";
         case "assign", "pickup" -> "Đơn hàng #" + id + " đã bàn giao cho shipper và đang trên đường giao đến bạn.";
         case "deliver" -> "Đơn hàng #" + id + " đã giao thành công. Hãy đánh giá sản phẩm để tích điểm nhé!";
+        case "unassign" -> "Đơn hàng #" + id + " đang được kho điều phối lại nhân viên giao hàng.";
         case "failed" -> "Đơn hàng #" + id + " tạm hoàn về kho chờ điều phối giao lại.";
         default -> "Đơn hàng #" + id + " đã cập nhật trạng thái.";
       };
       notice(Db.text(o, "MaNguoiDung"), id, msg);
+    }
+    return detail(id);
+  }
+
+  /** Chủ shop mở lại đơn bấm nhầm Hoàn tất về Đang giao hàng (chỉ khi chưa quyết toán COD và khách chưa đánh giá). */
+  @Transactional
+  public Map<String, Object> reopenDeliveredOrder(String id, String adminActor, String reason) {
+    var o = db.one("SELECT * FROM DonHang WHERE MaDonHang=? FOR UPDATE", id);
+    Problem.require("ONLINE_APP".equals(o.get("KenhBanHang")) && "HOAN_TAT".equals(o.get("TrangThaiDonHang")),
+        409, "ORDER_STATE_INVALID", "Chỉ có thể mở lại đơn Online đang ở trạng thái Hoàn tất.");
+    long reviews = db.count(
+        "SELECT COUNT(*) FROM DanhGiaSanPham dg JOIN ChiTietDonHang c ON c.MaChiTietDonHang=dg.MaChiTietDonHang WHERE c.MaDonHang=?",
+        id);
+    Problem.require(reviews == 0, 409, "ORDER_HAS_REVIEWS", "Khách hàng đã đánh giá đơn này, không thể mở lại.");
+    if (db.runtime() != null) {
+      boolean settled = db.runtime().find("codsettlements", s -> {
+        String st = Db.text(s, "status");
+        if (!Set.of("CHO_THU_NGAN_XAC_NHAN", "DA_QUYET_TOAN").contains(st)) return false;
+        Object ids = s.get("orderIds");
+        return ids instanceof List<?> list && list.stream().anyMatch(x -> id.equals(String.valueOf(x)));
+      }).size() > 0;
+      Problem.require(!settled, 409, "ORDER_ALREADY_SETTLED", "Đơn đã nằm trong phiếu quyết toán COD, không thể mở lại.");
+      db.runtime().remove("doorvietqr", id);
+    }
+    boolean isCod = "COD_TIEN_MAT_KHI_NHAN".equals(o.get("PhuongThucThanhToan"));
+    String cleanReason = (reason == null || reason.isBlank()) ? "Mở lại do báo nhầm hoàn tất" : reason.trim();
+    db.exec(
+        "UPDATE DonHang SET TrangThaiDonHang='DANG_GIAO_HANG', "
+            + "TrangThaiThanhToan=CASE WHEN ? THEN 'CHUA_THANH_TOAN' ELSE TrangThaiThanhToan END, "
+            + "ThoiGianThanhToan=CASE WHEN ? THEN NULL ELSE ThoiGianThanhToan END, "
+            + "AnhBangChungGiaoHang=NULL, GhiChuDonHang=? WHERE MaDonHang=?",
+        isCod, isCod, cleanReason.length() > 255 ? cleanReason.substring(0, 255) : cleanReason, id);
+    db.exec("UPDATE NguoiDung_KhuyenMai SET TrangThai='CHUA_DUNG' WHERE MaDonHangDaDung=?", id);
+    if (o.get("MaNguoiDung") != null) {
+      reverseOrderLoyalty(Db.text(o, "MaNguoiDung"), id);
+      notice(Db.text(o, "MaNguoiDung"), id, "Đơn hàng #" + id + " đã được cập nhật lại trạng thái đang giao hàng (" + cleanReason + ").");
+    }
+    String shipperId = Db.text(o, "MaNguoiGiaoHang");
+    if (!shipperId.isBlank()) {
+      noticeDirect(shipperId, "Đã mở lại đơn #" + id,
+          "Chủ shop đã mở lại đơn #" + id + " về trạng thái Đang giao hàng. Vui lòng cập nhật lại đúng thực tế.",
+          "DON_HANG", "/shipper/deliveries?order=" + id);
+    }
+    db.audit(adminActor, "ORDER_REOPEN_DELIVERY", id);
+    return detail(id);
+  }
+
+  /** Chủ shop xác nhận đã hoàn tiền cho đơn đã hủy hoặc trả hàng (chuyển TrangThaiThanhToan sang DA_HOAN_TIEN). */
+  @Transactional
+  public Map<String, Object> markRefunded(String id, String adminActor, String refundRef, String note) {
+    var o = db.one("SELECT * FROM DonHang WHERE MaDonHang=? FOR UPDATE", id);
+    Problem.require(Set.of("DA_HUY", "TRA_HANG").contains(Db.text(o, "TrangThaiDonHang")),
+        409, "ORDER_STATE_INVALID", "Chỉ hoàn tiền cho đơn Đã hủy hoặc Trả hàng.");
+    Problem.require("DA_THANH_TOAN".equals(o.get("TrangThaiThanhToan")),
+        409, "PAYMENT_STATE_INVALID", "Đơn hàng chưa thanh toán hoặc đã được hoàn tiền trước đó.");
+    String cleanRef = refundRef == null ? "" : refundRef.trim();
+    String noteSuffix = "Hoàn tiền" + (cleanRef.isBlank() ? "" : " GD: " + cleanRef)
+        + (note == null || note.isBlank() ? "" : " (" + note.trim() + ")");
+    String prevNote = Db.text(o, "GhiChuDonHang");
+    String combined = prevNote.isBlank() ? noteSuffix : (prevNote + " | " + noteSuffix);
+    if (combined.length() > 255) combined = combined.substring(0, 255);
+    db.exec("UPDATE DonHang SET TrangThaiThanhToan='DA_HOAN_TIEN', GhiChuDonHang=? WHERE MaDonHang=?", combined, id);
+    db.audit(adminActor, "ORDER_REFUNDED", id);
+    if (o.get("MaNguoiDung") != null) {
+      notice(Db.text(o, "MaNguoiDung"), id,
+          "Cửa hàng đã hoàn tiền thành công cho đơn hàng #" + id + (cleanRef.isBlank() ? "." : " (Mã GD: " + cleanRef + ")."));
     }
     return detail(id);
   }

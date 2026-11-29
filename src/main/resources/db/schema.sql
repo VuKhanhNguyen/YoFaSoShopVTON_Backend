@@ -259,6 +259,7 @@ CREATE TABLE DonHang (
     SoTienThuHo DECIMAL(12, 2) NOT NULL DEFAULT 0.00 COMMENT 'Số tiền mặt Shipper cần thu hộ',
     SoLanGiao INT NOT NULL DEFAULT 0 COMMENT 'Số lần shipper đã gọi giao hàng',
     GhiChuDonHang VARCHAR(255) NULL COMMENT 'Ghi chú của khách hàng hoặc shipper',
+    AnhBangChungGiaoHang VARCHAR(255) NULL COMMENT 'Khóa đối tượng ảnh bằng chứng giao hàng POD trên R2 private (VD: pod/DH00000026/pod-xxxx.png)',
   
     MaKhuyenMai VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu KhuyenMai đã dùng',
     NgayTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm lập đơn hàng',

@@ -52,7 +52,8 @@ public class R2Storage implements AutoCloseable {
             || key.startsWith("tryon/")
             || key.startsWith("chat/")
             || key.startsWith("avatars/")
-            || key.startsWith("reviews/"))
+            || key.startsWith("reviews/")
+            || key.startsWith("pod/"))
         ? privateBucket
         : bucket;
   }
@@ -118,7 +119,8 @@ public class R2Storage implements AutoCloseable {
         || key.matches("avatars/[A-Za-z0-9_/\\-]+[.]png")
         || key.matches("tryon/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png")
         || key.matches("chat/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png")
-        || key.matches("reviews/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png")) && !key.contains(".."),500,"R2_KEY_INVALID","Key R2 không hợp lệ.");
+        || key.matches("reviews/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png")
+        || key.matches("pod/[A-Za-z0-9_\\-]+/[A-Za-z0-9_\\-]+[.]png")) && !key.contains(".."),500,"R2_KEY_INVALID","Key R2 không hợp lệ.");
     try {
       var request = PutObjectRequest.builder().bucket(bucketFor(key)).key(key).contentType("image/png");
       if (createOnly) request.ifNoneMatch("*");

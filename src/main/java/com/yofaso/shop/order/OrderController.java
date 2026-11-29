@@ -30,7 +30,9 @@ public class OrderController {
       @Size(max = 50) String voucher,
       @Size(max = 20) String customerId,
       @DecimalMin("0") BigDecimal cashReceived,
-      @Pattern(regexp = "^(COD_TIEN_MAT_KHI_NHAN|VIETQR_CHUYEN_KHOAN_ONLINE|COD|VIETQR)$")
+      @Pattern(
+              regexp =
+                  "^(COD_TIEN_MAT_KHI_NHAN|VIETQR_CHUYEN_KHOAN_ONLINE|TIEN_MAT_TAI_QUAY|VIETQR_TAI_QUAY|COD|VIETQR|QR|CARD)$")
           String paymentMethod,
       @Size(max = 20) String sessionId) {
     public Checkout(

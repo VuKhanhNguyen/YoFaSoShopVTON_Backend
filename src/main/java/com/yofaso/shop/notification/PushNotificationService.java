@@ -125,7 +125,9 @@ public class PushNotificationService {
     if (devices.isEmpty()) return;
 
     String safeTitle = sanitizeBannerText(title, 100);
+    if (safeTitle.isBlank()) safeTitle = "Thông báo từ YoFaSo Shop";
     String safeBody = sanitizeBannerText(body, 180);
+    if (safeBody.isBlank()) safeBody = "Bạn có thông báo mới từ YoFaSo Shop";
     Map<String, Object> dataPayload = new LinkedHashMap<>();
     if (notificationId != null && !notificationId.isBlank()) {
       dataPayload.put("notificationId", notificationId);
@@ -139,7 +141,8 @@ public class PushNotificationService {
       dataPayload.putAll(extraData);
     }
 
-    List<String> expoTokens = new ArrayList<>();
+    List<String> androidTokens = new ArrayList<>();
+    List<String> iosTokens = new ArrayList<>();
     List<Map<String, Object>> webDevices = new ArrayList<>();
     for (var d : devices) {
       String platform = Db.text(d, "NenTang");
@@ -148,12 +151,22 @@ public class PushNotificationService {
       if ("TRINH_DUYET".equals(platform)) {
         webDevices.add(d);
       } else if (addr.startsWith("ExponentPushToken[") || addr.startsWith("ExpoPushToken[")) {
-        expoTokens.add(addr);
+        if ("IOS".equalsIgnoreCase(platform)) {
+          iosTokens.add(addr);
+        } else {
+          androidTokens.add(addr);
+        }
       }
     }
 
-    if (expoEnabled && !expoApiUrl.isBlank() && !expoTokens.isEmpty()) {
-      sendExpoBatches(expoTokens, safeTitle, safeBody, type, unreadCount, dataPayload);
+    if (expoEnabled && !expoApiUrl.isBlank()) {
+      // Android không gửi "badge" để tránh expo-notifications gọi setNumber() và HONOR/MagicOS thu gọn thành "Thông báo N"
+      if (!androidTokens.isEmpty()) {
+        sendExpoBatches(androidTokens, false, safeTitle, safeBody, type, unreadCount, dataPayload);
+      }
+      if (!iosTokens.isEmpty()) {
+        sendExpoBatches(iosTokens, true, safeTitle, safeBody, type, unreadCount, dataPayload);
+      }
     }
     if (isWebPushConfigured() && !webDevices.isEmpty()) {
       sendWebPushList(webDevices, safeTitle, safeBody, type, link, notificationId, unreadCount, dataPayload);
@@ -162,17 +175,18 @@ public class PushNotificationService {
 
   private void sendExpoBatches(
       List<String> tokens,
+      boolean includeBadge,
       String title,
       String body,
       String type,
       long unreadCount,
       Map<String, Object> dataPayload) {
     String channelId = switch (type) {
-      case "DON_HANG" -> "orders";
-      case "THU_DO_VTON" -> "vton";
-      case "KHUYEN_MAI" -> "promotions";
-      case "LIVE_CHAT" -> "chat";
-      default -> "default";
+      case "DON_HANG" -> "orders_v2";
+      case "THU_DO_VTON" -> "vton_v2";
+      case "KHUYEN_MAI" -> "promotions_v2";
+      case "LIVE_CHAT" -> "chat_v2";
+      default -> "default_v2";
     };
     for (int i = 0; i < tokens.size(); i += EXPO_BATCH_SIZE) {
       List<String> batch = tokens.subList(i, Math.min(i + EXPO_BATCH_SIZE, tokens.size()));
@@ -185,7 +199,8 @@ public class PushNotificationService {
         msg.put("sound", "default");
         msg.put("channelId", channelId);
         msg.put("priority", "high");
-        if (unreadCount >= 0) {
+        msg.put("ttl", 86400);
+        if (includeBadge && unreadCount >= 0) {
           msg.put("badge", (int) Math.min(unreadCount, 999));
         }
         msg.put("data", dataPayload);
@@ -197,8 +212,8 @@ public class PushNotificationService {
             HttpRequest.newBuilder(URI.create(expoApiUrl))
                 .timeout(Duration.ofSeconds(10))
                 .header("Accept", "application/json")
-                .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(payload));
+                .header("Content-Type", "application/json; charset=utf-8")
+                .POST(HttpRequest.BodyPublishers.ofString(payload, java.nio.charset.StandardCharsets.UTF_8));
         if (!expoAccessToken.isBlank()) {
           req.header("Authorization", "Bearer " + expoAccessToken);
         }

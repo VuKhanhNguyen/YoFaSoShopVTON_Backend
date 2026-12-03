@@ -70,6 +70,10 @@ public class StaffController {
   public record AccountStatus(
       @NotNull @Pattern(regexp = "HOAT_DONG|KHOA_TAM_THOI") String status) {}
 
+  public record WalkInCustomer(
+      @NotBlank @Size(min = 2, max = 100) String fullName,
+      @NotBlank @Pattern(regexp = "[0-9+\\s.\\-()]{9,20}") String phone) {}
+
   public record Promotion(
       @NotBlank @Pattern(regexp = "[A-Z0-9_-]{3,50}") String code,
       @NotBlank @Size(max = 150) String name,
@@ -81,6 +85,40 @@ public class StaffController {
       @NotNull java.time.Instant startsAt,
       @NotNull java.time.Instant endsAt) {}
 
+  private static final String SETTLEMENT_SELECT =
+      "SELECT q.MaQuyetToan AS id, q.MaNhanVienGiaoVan AS shipperId, "
+          + "COALESCE(sh.HoVaTen, q.MaNhanVienGiaoVan) AS shipperName, "
+          + "COALESCE(sh.SoDienThoai, '') AS shipperPhone, "
+          + "q.MaCaLamViec AS shiftId, q.TongTienNop AS amount, "
+          + "q.DanhSachDonHang AS orderIdsJson, q.PhuongThucNop AS method, "
+          + "COALESCE(q.MaGiaoDichChuyenKhoan, '') AS transferRef, "
+          + "COALESCE(q.GhiChu, '') AS note, q.TrangThai AS status, "
+          + "q.MaNguoiXuLy AS handlerId, COALESCE(hd.HoVaTen, '') AS handlerName, "
+          + "q.LyDoTuChoi AS rejectReason, q.ThoiGianXuLy AS handledAt, "
+          + "q.ThoiGianTao AS createdAt "
+          + "FROM QuyetToanCOD q "
+          + "LEFT JOIN NguoiDung sh ON sh.MaNguoiDung = q.MaNhanVienGiaoVan "
+          + "LEFT JOIN NguoiDung hd ON hd.MaNguoiDung = q.MaNguoiXuLy";
+
+  private static final String DAMAGED_SELECT =
+      "SELECT k.MaHangLoi AS id, k.MaDonHang AS orderId, k.MaBienThe AS variantId, "
+          + "COALESCE(bt.MaQuanLyHangHoa, '') AS sku, "
+          + "COALESCE(s.TenSanPham, 'Sản phẩm') AS productName, "
+          + "COALESCE(bt.TenMau, '') AS colorName, COALESCE(bt.KichCo, '') AS size, "
+          + "k.SoLuong AS quantity, k.TrangThaiXuLy AS disposition, "
+          + "k.SoTienThuHoi AS recoveredAmount, COALESCE(k.GhiChu, '') AS note, "
+          + "COALESCE(k.GhiChu, '') AS resolutionNote, "
+          + "k.MaNguoiGhiNhan AS recordedBy, "
+          + "COALESCE(u1.HoVaTen, k.MaNguoiGhiNhan, '') AS recordedByName, "
+          + "k.MaNguoiXuLy AS resolvedBy, "
+          + "COALESCE(u2.HoVaTen, k.MaNguoiXuLy, '') AS resolvedByName, "
+          + "k.ThoiGianGhiNhan AS recordedAt, k.ThoiGianXuLy AS resolvedAt "
+          + "FROM KhoHangLoi k "
+          + "LEFT JOIN BienTheSanPham bt ON bt.MaBienThe = k.MaBienThe "
+          + "LEFT JOIN SanPham s ON s.MaSanPham = bt.MaSanPham "
+          + "LEFT JOIN NguoiDung u1 ON u1.MaNguoiDung = k.MaNguoiGhiNhan "
+          + "LEFT JOIN NguoiDung u2 ON u2.MaNguoiDung = k.MaNguoiXuLy";
+
   private final Db db;
   private final OrderService orders;
   private final InventoryService stock;
@@ -88,6 +126,8 @@ public class StaffController {
   private final PasswordEncoder passwords;
   private final com.yofaso.shop.notification.NotificationService notifications;
   private final com.yofaso.shop.ai.MediaService media;
+  private final tools.jackson.databind.json.JsonMapper json =
+      tools.jackson.databind.json.JsonMapper.builder().build();
 
   public StaffController(
       Db db,
@@ -150,7 +190,7 @@ public class StaffController {
     return Map.of("userId", id);
   }
 
-  /** Danh sách user cho quản trị: hỗ trợ lọc role (CUSTOMER / STAFF / ALL), kèm địa chỉ mặc định và phân quyền; không lộ password. */
+  /** Danh sách user cho quản trị: hỗ trợ lọc role (CUSTOMER / WALK_IN / ALL_CUSTOMERS / STAFF / ALL), kèm địa chỉ mặc định và phân quyền; không lộ password. */
   @GetMapping("/admin/users")
   @PreAuthorize("hasRole('SHOP_ADMIN')")
   public List<Map<String, Object>> users(
@@ -160,6 +200,10 @@ public class StaffController {
     String whereClause = "";
     if ("CUSTOMER".equalsIgnoreCase(role)) {
       whereClause = " WHERE EXISTS (SELECT 1 FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro WHERE nv.MaNguoiDung=u.MaNguoiDung AND v.TenVaiTro='ROLE_CUSTOMER')";
+    } else if ("WALK_IN".equalsIgnoreCase(role)) {
+      whereClause = " WHERE EXISTS (SELECT 1 FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro WHERE nv.MaNguoiDung=u.MaNguoiDung AND v.TenVaiTro='ROLE_WALK_IN_CUSTOMER')";
+    } else if ("ALL_CUSTOMERS".equalsIgnoreCase(role)) {
+      whereClause = " WHERE EXISTS (SELECT 1 FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro WHERE nv.MaNguoiDung=u.MaNguoiDung AND v.TenVaiTro IN ('ROLE_CUSTOMER','ROLE_WALK_IN_CUSTOMER'))";
     } else if ("STAFF".equalsIgnoreCase(role)) {
       whereClause = " WHERE EXISTS (SELECT 1 FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro WHERE nv.MaNguoiDung=u.MaNguoiDung AND (v.TenVaiTro LIKE 'ROLE_STAFF_%' OR v.TenVaiTro='ROLE_SHOP_ADMIN'))";
     }
@@ -198,7 +242,7 @@ public class StaffController {
     return list;
   }
 
-  /** Xóa hoặc vô hiệu hóa tài khoản nhân sự; bảo toàn dữ liệu nếu đã có lịch sử đơn/ca. */
+  /** Xóa hoặc vô hiệu hóa tài khoản nhân sự; bảo toàn dữ liệu nếu đã có lịch sử đơn/ca/quyết toán/kiểm kê. */
   @DeleteMapping("/admin/users/{id}")
   @Transactional
   @PreAuthorize("hasRole('SHOP_ADMIN')")
@@ -213,12 +257,14 @@ public class StaffController {
 
     long ordersCount = db.count("SELECT COUNT(*) FROM DonHang WHERE MaThuNgan=? OR MaNguoiGiaoHang=? OR MaNguoiDung=?", id, id, id);
     long shiftsCount = db.count("SELECT COUNT(*) FROM CaLamViecThuNgan WHERE MaThuNgan=?", id);
+    long codCount = db.count("SELECT COUNT(*) FROM QuyetToanCOD WHERE MaNhanVienGiaoVan=? OR MaNguoiXuLy=?", id, id);
+    long auditCount = db.count("SELECT COUNT(*) FROM PhieuKiemKeKho WHERE MaNguoiLap=? OR MaNguoiDuyet=?", id, id);
 
-    if (ordersCount > 0 || shiftsCount > 0) {
+    if (ordersCount > 0 || shiftsCount > 0 || codCount > 0 || auditCount > 0) {
       db.exec("UPDATE NguoiDung SET TrangThaiHoatDong='KHOA_TAM_THOI' WHERE MaNguoiDung=?", id);
-      db.runtime().bump(id);
+      db.bumpAuthVersion(id);
       db.audit(a.getName(), "USER_LOCK_RETAIN_DATA", id);
-      return Map.of("deleted", false, "locked", true, "message", "Tài khoản có dữ liệu lịch sử đơn hàng hoặc ca làm việc nên hệ thống đã tự động khóa bảo toàn.");
+      return Map.of("deleted", false, "locked", true, "message", "Tài khoản có dữ liệu lịch sử đơn hàng, ca làm việc hoặc chứng từ nên hệ thống đã tự động khóa bảo toàn.");
     }
 
     db.exec("DELETE FROM LienKetDangNhap WHERE MaNguoiDung=?", id);
@@ -226,7 +272,7 @@ public class StaffController {
     db.exec("DELETE FROM SoDiaChi WHERE MaNguoiDung=?", id);
     db.exec("DELETE FROM NguoiDung_KhuyenMai WHERE MaNguoiDung=?", id);
     db.exec("DELETE FROM NguoiDung WHERE MaNguoiDung=?", id);
-    db.runtime().bump(id);
+    db.bumpAuthVersion(id);
     db.audit(a.getName(), "USER_DELETE", id);
     return Map.of("deleted", true);
   }
@@ -249,7 +295,7 @@ public class StaffController {
     for (String r : new HashSet<>(b.roleIds()))
       db.exec("INSERT INTO NguoiDung_VaiTro(MaNguoiDung,MaVaiTro) VALUES(?,?)", id, r);
 
-    db.runtime().bump(id);
+    db.bumpAuthVersion(id);
     db.audit(a.getName(), "USER_ROLES", id);
     return Map.of("updated", true);
   }
@@ -275,7 +321,7 @@ public class StaffController {
         404,
         "NOT_FOUND",
         "Không có tài khoản.");
-    db.runtime().bump(id);
+    db.bumpAuthVersion(id);
     db.audit(a.getName(), "USER_STATUS", id);
     return Map.of("updated", true);
   }
@@ -314,15 +360,137 @@ public class StaffController {
     return primary;
   }
 
-  /** Khách tại quầy chỉ tra bằng số điện thoại chính xác, không liệt kê cả database. */
+  /** Khách tại quầy tra bằng SĐT (lọc đang hoạt động, loại nhân sự nội bộ), trả kèm vai trò, tierPoints và birthdayEligible. */
   @GetMapping("/pos/customers")
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_CASHIER')")
   public Map<String, Object> customer(@RequestParam String phone) {
-    return db.one(
-        "SELECT MaNguoiDung AS userId,HoVaTen AS fullName,SoDienThoai AS phone,Email AS email,"
-            + "NgaySinh AS birthday,DiemTichLuy AS points,HangThanhVien AS membership"
-            + " FROM NguoiDung WHERE SoDienThoai=?",
-        phone);
+    String raw = phone == null ? "" : phone.trim();
+    String norm = AuthService.normalizeVnPhone(raw);
+    var rows =
+        db.rows(
+            "SELECT u.MaNguoiDung AS userId,u.HoVaTen AS fullName,u.SoDienThoai AS phone,u.Email AS email,"
+                + "u.NgaySinh AS birthday,u.DiemTichLuy AS points,u.HangThanhVien AS membership"
+                + " FROM NguoiDung u WHERE (u.SoDienThoai=? OR u.SoDienThoai=?)"
+                + " AND u.TrangThaiHoatDong='HOAT_DONG'"
+                + " AND NOT EXISTS (SELECT 1 FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro"
+                + "   WHERE nv.MaNguoiDung=u.MaNguoiDung"
+                + "   AND (v.TenVaiTro='ROLE_SHOP_ADMIN' OR v.TenVaiTro LIKE 'ROLE_STAFF_%'))"
+                + " LIMIT 1",
+            raw,
+            norm);
+    Problem.require(!rows.isEmpty(), 404, "NOT_FOUND", "Không tìm thấy khách hàng với số điện thoại này.");
+    return enrichPosCustomer(rows.getFirst());
+  }
+
+  /** Tạo nhanh tài khoản Khách vãng lai (VT006) ngay tại POS chỉ cần Họ tên + SĐT để tích/đổi điểm thưởng đồng bộ. */
+  @PostMapping("/pos/customers/walk-in")
+  @Transactional
+  @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_CASHIER')")
+  @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+  public Map<String, Object> createWalkInCustomer(
+      @Valid @RequestBody WalkInCustomer b, Authentication a) {
+    String fullName = b.fullName().trim().replaceAll("\\s+", " ");
+    Problem.require(
+        fullName.matches("^[\\p{L}\\s]+$"),
+        422,
+        "FULL_NAME_INVALID",
+        "Họ và tên khách vãng lai không được chứa số hoặc ký tự đặc biệt.");
+    String normPhone = AuthService.normalizeVnPhone(b.phone());
+    Problem.require(
+        normPhone.matches("0[0-9]{8,10}"),
+        422,
+        "PHONE_INVALID",
+        "Số điện thoại Việt Nam không hợp lệ (9–11 chữ số, bắt đầu bằng 0 hoặc +84).");
+
+    var existing =
+        db.rows(
+            "SELECT MaNguoiDung FROM NguoiDung WHERE SoDienThoai=? OR SoDienThoai=? FOR UPDATE",
+            b.phone().trim(),
+            normPhone);
+    Problem.require(
+        existing.isEmpty(),
+        409,
+        "PHONE_IN_USE",
+        "Số điện thoại này đã có hồ sơ khách hàng trên hệ thống. Vui lòng tra cứu để gán vào hóa đơn.");
+
+    String id = db.nextId("ND");
+    String username = "vl_" + normPhone;
+    if (db.count("SELECT COUNT(*) FROM NguoiDung WHERE TenDangNhap=?", username) > 0) {
+      username = "vl_" + normPhone + "_" + UUID.randomUUID().toString().substring(0, 4);
+    }
+    byte[] randomSecret = new byte[32];
+    new java.security.SecureRandom().nextBytes(randomSecret);
+    String randomPass = Base64.getUrlEncoder().withoutPadding().encodeToString(randomSecret);
+
+    db.exec(
+        "INSERT INTO NguoiDung(MaNguoiDung,TenDangNhap,MatKhau,HoVaTen,SoDienThoai,Email,NgaySinh,GioiTinh)"
+            + " VALUES(?,?,?,?,?,NULL,NULL,'KHAC')",
+        id,
+        username,
+        passwords.encode(randomPass),
+        fullName,
+        normPhone);
+    Problem.require(
+        db.exec(
+                "INSERT INTO NguoiDung_VaiTro(MaNguoiDung,MaVaiTro)"
+                    + " SELECT ?,MaVaiTro FROM VaiTro WHERE TenVaiTro='ROLE_WALK_IN_CUSTOMER'",
+                id)
+            == 1,
+        503,
+        "ROLE_CONFIG_INVALID",
+        "Hệ thống chưa thiết lập vai trò khách vãng lai VT006.");
+    // Xóa ngay voucher chào mừng nếu trigger tự động chèn (khách vãng lai chỉ nhận khi đăng ký chính thức)
+    db.exec("DELETE FROM NguoiDung_KhuyenMai WHERE MaNguoiDung=?", id);
+    db.audit(a.getName(), "POS_WALK_IN_CREATE", id + ":" + normPhone);
+    return enrichPosCustomer(
+        Db.row(
+            "userId", id,
+            "fullName", fullName,
+            "phone", normPhone,
+            "email", null,
+            "birthday", null,
+            "points", 0,
+            "membership", "DONG"));
+  }
+
+  private Map<String, Object> enrichPosCustomer(Map<String, Object> source) {
+    var out = new LinkedHashMap<>(source);
+    String uid = Db.text(out, "userId");
+    List<String> roleNames =
+        db.rows(
+                "SELECT v.TenVaiTro FROM VaiTro v JOIN NguoiDung_VaiTro nv ON nv.MaVaiTro=v.MaVaiTro"
+                    + " WHERE nv.MaNguoiDung=?",
+                uid)
+            .stream()
+            .map(r -> Db.text(r, "TenVaiTro"))
+            .toList();
+    boolean isWalkIn = AuthService.isWalkInOnly(roleNames);
+    int walletPoints = ((Number) out.getOrDefault("points", 0)).intValue();
+    boolean birthdayEligible = false;
+    if (!isWalkIn && out.get("birthday") != null) {
+      try {
+        String bStr = out.get("birthday").toString().trim();
+        java.time.LocalDate dob =
+            out.get("birthday") instanceof java.sql.Date sd
+                ? sd.toLocalDate()
+                : java.time.LocalDate.parse(bStr.length() > 10 ? bStr.substring(0, 10) : bStr);
+        if (dob.getMonthValue() == java.time.LocalDate.now().getMonthValue()) {
+          long usedThisYear =
+              db.count(
+                  "SELECT COUNT(*) FROM DonHang d JOIN KhuyenMai k ON k.MaKhuyenMai=d.MaKhuyenMai"
+                      + " WHERE d.MaNguoiDung=? AND k.MaPhieuGiamGia='BIRTHDAY15'"
+                      + " AND YEAR(d.NgayTao)=YEAR(CURRENT_DATE)"
+                      + " AND d.TrangThaiDonHang NOT IN ('DA_HUY','TRA_HANG')",
+                  uid);
+          birthdayEligible = usedThisYear == 0;
+        }
+      } catch (Exception ignored) {}
+    }
+    out.put("roles", roleNames);
+    out.put("isWalkIn", isWalkIn);
+    out.put("tierPoints", OrderService.computeTierPoints(db, uid, walletPoints));
+    out.put("birthdayEligible", birthdayEligible);
+    return out;
   }
 
   /** Cảnh báo tồn thấp dùng chung POS/kho, phân trang có giới hạn. */
@@ -543,6 +711,14 @@ public class StaffController {
     o.put("receiver", o.get("recipientName"));
     o.put("phone", o.get("phone"));
     o.put("address", o.get("address"));
+    var settleRows =
+        db.rows(
+            "SELECT q.TrangThai AS status FROM DonHang d JOIN QuyetToanCOD q ON q.MaQuyetToan=d.MaQuyetToan"
+                + " WHERE d.MaDonHang=? AND q.TrangThai IN ('CHO_THU_NGAN_XAC_NHAN','DA_QUYET_TOAN')",
+            target);
+    if (!settleRows.isEmpty()) {
+      o.put("settlementStatus", Db.text(settleRows.getFirst(), "status"));
+    }
 
     var lines = db.rows(
         "SELECT c.MaChiTietDonHang AS lineId, c.MaBienThe AS variantId, "
@@ -773,31 +949,52 @@ public class StaffController {
     return buildShipperSettlementSummary(targetShipper);
   }
 
-  /** Quyết toán ca giao hàng cuối ngày của shipper tạo phiếu nộp COD bền vững gửi sang Thu ngân POS & Chủ shop. */
+  /** Quyết toán ca giao hàng cuối ngày của shipper tạo phiếu nộp COD bền vững trong QuyetToanCOD (ACID + FOR UPDATE). */
   @PostMapping("/staff/shipper/settle")
+  @Transactional
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_SHIPPER')")
-  public synchronized Map<String, Object> settle(
+  public Map<String, Object> settle(
       Authentication a, @RequestBody(required = false) SettleRequest body) {
-    var summary = buildShipperSettlementSummary(a.getName());
-    @SuppressWarnings("unchecked")
-    var unsettled = (List<Map<String, Object>>) summary.get("unsettledOrders");
-    if (unsettled.isEmpty()) {
+    var unsettledRows =
+        db.rows(
+            "SELECT MaDonHang AS orderId, SoTienThuHo AS collectAmount"
+                + " FROM DonHang"
+                + " WHERE MaNguoiGiaoHang=? AND KenhBanHang='ONLINE_APP'"
+                + " AND TrangThaiDonHang='HOAN_TAT' AND PhuongThucThanhToan='COD_TIEN_MAT_KHI_NHAN'"
+                + " AND SoTienThuHo > 0 AND MaQuyetToan IS NULL"
+                + " ORDER BY NgayCapNhat DESC FOR UPDATE",
+            a.getName());
+    if (unsettledRows.isEmpty()) {
       if (body == null) {
         db.audit(a.getName(), "SHIPPER_SETTLE", a.getName());
         return Map.of("settled", true, "amount", BigDecimal.ZERO, "timestamp", java.time.Instant.now().toString());
       }
       throw new Problem(409, "NO_UNSETTLED_COD", "Không còn đơn tiền mặt COD nào chờ bàn giao quyết toán.");
     }
-    Set<String> filterIds = (body != null && body.orderIds() != null && !body.orderIds().isEmpty())
-        ? new LinkedHashSet<>(body.orderIds())
-        : null;
+
+    Map<String, BigDecimal> eligibleMap = new LinkedHashMap<>();
+    for (var row : unsettledRows) {
+      eligibleMap.put(Db.text(row, "orderId"), Db.money(row, "collectAmount"));
+    }
+
     List<String> selectedIds = new ArrayList<>();
     BigDecimal totalAmount = BigDecimal.ZERO;
-    for (var o : unsettled) {
-      String oid = Db.text(o, "orderId");
-      if (filterIds == null || filterIds.contains(oid)) {
-        selectedIds.add(oid);
-        totalAmount = totalAmount.add(Db.money(o, "collectAmount"));
+    if (body != null && body.orderIds() != null && !body.orderIds().isEmpty()) {
+      Set<String> requested = new LinkedHashSet<>(body.orderIds());
+      for (String reqId : requested) {
+        BigDecimal amt = eligibleMap.get(reqId);
+        Problem.require(
+            amt != null,
+            409,
+            "NO_UNSETTLED_COD",
+            "Đơn hàng " + reqId + " không hợp lệ, không thuộc bạn hoặc đã nằm trong phiếu quyết toán khác.");
+        selectedIds.add(reqId);
+        totalAmount = totalAmount.add(amt);
+      }
+    } else {
+      for (var entry : eligibleMap.entrySet()) {
+        selectedIds.add(entry.getKey());
+        totalAmount = totalAmount.add(entry.getValue());
       }
     }
     Problem.require(!selectedIds.isEmpty() && totalAmount.compareTo(BigDecimal.ZERO) > 0,
@@ -814,22 +1011,32 @@ public class StaffController {
     String shipperName = Db.text(shipperRow, "HoVaTen");
     if (shipperName.isBlank()) shipperName = a.getName();
 
-    String settlementId = Db.id("QT");
+    String settlementId = db.nextId("QT");
     String createdAt = java.time.Instant.now().toString();
-    var record = RuntimeState.row(
-        "id", settlementId,
-        "shipperId", a.getName(),
-        "shipperName", shipperName,
-        "shipperPhone", Db.text(shipperRow, "SoDienThoai"),
-        "orderIds", selectedIds,
-        "orderCount", selectedIds.size(),
-        "amount", totalAmount,
-        "method", method,
-        "transferRef", transferRef,
-        "note", note,
-        "status", "CHO_THU_NGAN_XAC_NHAN",
-        "createdAt", createdAt);
-    db.runtime().put("codsettlements", settlementId, record);
+    db.exec(
+        "INSERT INTO QuyetToanCOD(MaQuyetToan,MaNhanVienGiaoVan,TongTienNop,DanhSachDonHang,"
+            + "PhuongThucNop,MaGiaoDichChuyenKhoan,GhiChu,TrangThai)"
+            + " VALUES(?,?,?,?,?,?,?,'CHO_THU_NGAN_XAC_NHAN')",
+        settlementId,
+        a.getName(),
+        totalAmount,
+        json.writeValueAsString(selectedIds),
+        method,
+        transferRef.isBlank() ? null : transferRef,
+        note.isBlank() ? null : note);
+
+    String placeholders = String.join(",", Collections.nCopies(selectedIds.size(), "?"));
+    List<Object> updateArgs = new ArrayList<>();
+    updateArgs.add(settlementId);
+    updateArgs.addAll(selectedIds);
+    int linked = db.exec(
+        "UPDATE DonHang SET MaQuyetToan=? WHERE MaDonHang IN (" + placeholders + ") AND MaQuyetToan IS NULL",
+        updateArgs.toArray());
+    Problem.require(
+        linked == selectedIds.size(),
+        409,
+        "SETTLEMENT_CONFLICT",
+        "Một số đơn COD vừa được cập nhật đồng thời. Vui lòng tải lại và thử lại.");
     db.audit(a.getName(), "SHIPPER_SETTLE_CREATE", settlementId);
 
     String methodVi = VietnameseLabels.label(method);
@@ -845,7 +1052,8 @@ public class StaffController {
         "DON_HANG",
         "/admin/dashboard?tab=governance&view=shift");
 
-    var out = new LinkedHashMap<>(decorateSettlement(record));
+    var saved = db.one(SETTLEMENT_SELECT + " WHERE q.MaQuyetToan=?", settlementId);
+    var out = new LinkedHashMap<>(decorateSettlement(saved));
     out.put("settled", true);
     out.put("timestamp", createdAt);
     return out;
@@ -856,24 +1064,24 @@ public class StaffController {
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_CASHIER')")
   public List<Map<String, Object>> listCodSettlements(
       @RequestParam(required = false) String status) {
-    return db.runtime()
-        .find(
-            "codsettlements",
-            r -> status == null || status.isBlank() || status.equalsIgnoreCase(Db.text(r, "status")))
-        .stream()
-        .sorted((a, b) -> Db.text(b, "createdAt").compareTo(Db.text(a, "createdAt")))
-        .map(this::decorateSettlement)
-        .toList();
+    List<Map<String, Object>> rows =
+        (status == null || status.isBlank())
+            ? db.rows(SETTLEMENT_SELECT + " ORDER BY q.ThoiGianTao DESC, q.MaQuyetToan DESC")
+            : db.rows(
+                SETTLEMENT_SELECT + " WHERE q.TrangThai=? ORDER BY q.ThoiGianTao DESC, q.MaQuyetToan DESC",
+                status.trim().toUpperCase(Locale.ROOT));
+    return rows.stream().map(this::decorateSettlement).toList();
   }
 
   /** Thu ngân hoặc Chủ shop xác nhận đã nhận đủ tiền COD từ Shipper (nếu Tiền mặt tự gắn vào ca POS đang mở). */
   @PostMapping("/pos/cod-settlements/{id}/confirm")
+  @Transactional
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_CASHIER')")
-  public synchronized Map<String, Object> confirmCodSettlement(
+  public Map<String, Object> confirmCodSettlement(
       @PathVariable String id,
       @RequestBody(required = false) SettlementDecision body,
       Authentication a) {
-    var row = db.runtime().get("codsettlements", id);
+    var row = db.one(SETTLEMENT_SELECT + " WHERE q.MaQuyetToan=? FOR UPDATE", id);
     Problem.require(
         "CHO_THU_NGAN_XAC_NHAN".equals(Db.text(row, "status")),
         409,
@@ -888,7 +1096,8 @@ public class StaffController {
     String shiftId = null;
     if ("TIEN_MAT".equals(finalMethod)) {
       var openShifts = db.rows(
-          "SELECT MaCaLamViec FROM CaLamViecThuNgan WHERE MaThuNgan=? AND TrangThaiCa='DANG_MO' ORDER BY ThoiGianMoCa DESC LIMIT 1",
+          "SELECT MaCaLamViec FROM CaLamViecThuNgan WHERE MaThuNgan=? AND TrangThaiCa='DANG_MO'"
+              + " ORDER BY ThoiGianMoCa DESC LIMIT 1 FOR UPDATE",
           a.getName());
       if (openShifts.isEmpty() && !has(a, "SHOP_ADMIN")) {
         throw new Problem(409, "SHIFT_REQUIRED", "Thu ngân cần mở ca làm việc trước khi nhận tiền mặt COD bỏ vào két POS.");
@@ -903,20 +1112,17 @@ public class StaffController {
     String confirmNote = (body != null && body.note() != null && !body.note().isBlank())
         ? body.note().trim()
         : Db.text(row, "note");
-    var actorUser = db.one("SELECT HoVaTen FROM NguoiDung WHERE MaNguoiDung=?", a.getName());
-    String confirmedAt = java.time.Instant.now().toString();
 
-    db.runtime().patch(
-        "codsettlements",
-        id,
-        "status", "DA_QUYET_TOAN",
-        "method", finalMethod,
-        "transferRef", transferRef,
-        "note", confirmNote,
-        "shiftId", shiftId,
-        "confirmedBy", a.getName(),
-        "confirmedByName", Db.text(actorUser, "HoVaTen"),
-        "confirmedAt", confirmedAt);
+    db.exec(
+        "UPDATE QuyetToanCOD SET TrangThai='DA_QUYET_TOAN', PhuongThucNop=?, MaGiaoDichChuyenKhoan=?,"
+            + " GhiChu=?, MaCaLamViec=?, MaNguoiXuLy=?, ThoiGianXuLy=CURRENT_TIMESTAMP"
+            + " WHERE MaQuyetToan=?",
+        finalMethod,
+        transferRef.isBlank() ? null : transferRef,
+        confirmNote.isBlank() ? null : confirmNote,
+        shiftId,
+        a.getName(),
+        id);
     db.audit(a.getName(), "COD_SETTLEMENT_CONFIRM", id);
 
     String shipperId = Db.text(row, "shipperId");
@@ -928,17 +1134,18 @@ public class StaffController {
           "DON_HANG",
           "/shipper/deliveries");
     }
-    return decorateSettlement(db.runtime().get("codsettlements", id));
+    return decorateSettlement(db.one(SETTLEMENT_SELECT + " WHERE q.MaQuyetToan=?", id));
   }
 
-  /** Từ chối phiếu bàn giao COD khi số tiền mặt thực đếm hoặc bill chuyển khoản chưa khớp để Shipper kiểm tra gửi lại. */
+  /** Từ chối phiếu bàn giao COD khi số tiền mặt thực đếm hoặc bill chuyển khoản chưa khớp; mở khóa DonHang.MaQuyetToan nhưng giữ lịch sử JSON. */
   @PostMapping("/pos/cod-settlements/{id}/reject")
+  @Transactional
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_CASHIER')")
-  public synchronized Map<String, Object> rejectCodSettlement(
+  public Map<String, Object> rejectCodSettlement(
       @PathVariable String id,
       @RequestBody(required = false) SettlementDecision body,
       Authentication a) {
-    var row = db.runtime().get("codsettlements", id);
+    var row = db.one(SETTLEMENT_SELECT + " WHERE q.MaQuyetToan=? FOR UPDATE", id);
     Problem.require(
         "CHO_THU_NGAN_XAC_NHAN".equals(Db.text(row, "status")),
         409,
@@ -947,13 +1154,14 @@ public class StaffController {
     String reason = (body != null && body.note() != null && !body.note().isBlank())
         ? body.note().trim()
         : "Số tiền hoặc chứng từ chuyển khoản chưa khớp thực tế";
-    db.runtime().patch(
-        "codsettlements",
-        id,
-        "status", "TU_CHOI",
-        "rejectReason", reason,
-        "rejectedBy", a.getName(),
-        "rejectedAt", java.time.Instant.now().toString());
+    db.exec(
+        "UPDATE QuyetToanCOD SET TrangThai='TU_CHOI', MaNguoiXuLy=?, LyDoTuChoi=?,"
+            + " ThoiGianXuLy=CURRENT_TIMESTAMP WHERE MaQuyetToan=?",
+        a.getName(),
+        reason,
+        id);
+    // Mở khóa các đơn hàng để Shipper lập phiếu nộp lại; DanhSachDonHang JSON trên QuyetToanCOD vẫn giữ nguyên làm dấu vết kiểm toán.
+    db.exec("UPDATE DonHang SET MaQuyetToan=NULL WHERE MaQuyetToan=?", id);
     db.audit(a.getName(), "COD_SETTLEMENT_REJECT", id);
 
     String shipperId = Db.text(row, "shipperId");
@@ -965,26 +1173,25 @@ public class StaffController {
           "DON_HANG",
           "/shipper/deliveries");
     }
-    return decorateSettlement(db.runtime().get("codsettlements", id));
+    return decorateSettlement(db.one(SETTLEMENT_SELECT + " WHERE q.MaQuyetToan=?", id));
   }
 
-  /** Danh sách hàng hoàn lỗi / chờ thanh lý (tự động đồng bộ cả dữ liệu lịch sử từ BienDongKho). */
+  /** Danh sách hàng hoàn lỗi / chờ thanh lý (tự động đồng bộ dữ liệu lịch sử từ BienDongKho vào bảng KhoHangLoi). */
   @GetMapping("/staff/inventory/damaged")
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_WAREHOUSE')")
   public List<Map<String, Object>> damagedInventory() {
     return syncAndListDamagedItems();
   }
 
-  /** Chủ shop chốt hướng xử lý cuối cho món hàng lỗi: Phục hồi vào kho bán (+Tồn), Đã thanh lý hoặc Xuất hủy. */
+  /** Chủ shop chốt hướng xử lý cuối cho món hàng lỗi trong bảng KhoHangLoi (khóa FOR UPDATE chống hoàn tồn kho 2 lần). */
   @PostMapping("/admin/inventory/damaged/{id}/resolve")
   @Transactional
   @PreAuthorize("hasRole('SHOP_ADMIN')")
-  public synchronized Map<String, Object> resolveDamagedItem(
+  public Map<String, Object> resolveDamagedItem(
       @PathVariable String id,
       @Valid @RequestBody DamagedResolution b,
       Authentication a) {
-    syncAndListDamagedItems();
-    var item = db.runtime().get("damageditems", id);
+    var item = db.one(DAMAGED_SELECT + " WHERE k.MaHangLoi=? FOR UPDATE", id);
     Problem.require(
         "CHO_XU_LY_LOI".equals(Db.text(item, "disposition")),
         409,
@@ -1003,14 +1210,14 @@ public class StaffController {
           "Phục hồi hàng hoàn sau sửa chữa/giặt ủi: " + b.note().trim());
     }
     BigDecimal recovered = b.recoveredAmount() == null ? BigDecimal.ZERO : b.recoveredAmount();
-    db.runtime().patch(
-        "damageditems",
-        id,
-        "disposition", b.action(),
-        "recoveredAmount", recovered,
-        "resolutionNote", b.note().trim(),
-        "resolvedBy", a.getName(),
-        "resolvedAt", java.time.Instant.now().toString());
+    db.exec(
+        "UPDATE KhoHangLoi SET TrangThaiXuLy=?, SoTienThuHoi=?, GhiChu=?,"
+            + " MaNguoiXuLy=?, ThoiGianXuLy=CURRENT_TIMESTAMP WHERE MaHangLoi=?",
+        b.action(),
+        recovered,
+        b.note().trim(),
+        a.getName(),
+        id);
     db.audit(a.getName(), "DAMAGED_RESOLVE_" + b.action(), id);
     notifications.notifyRole(
         "ROLE_STAFF_WAREHOUSE",
@@ -1018,7 +1225,7 @@ public class StaffController {
         "Chủ shop đã duyệt " + VietnameseLabels.label(b.action()) + " cho mã " + Db.text(item, "sku") + " (Đơn #" + orderId + ").",
         "CANH_BAO_KHO",
         "/warehouse/fulfillment?tab=handover");
-    return db.runtime().get("damageditems", id);
+    return db.one(DAMAGED_SELECT + " WHERE k.MaHangLoi=?", id);
   }
 
   /** Xác nhận đổi trả/nhận lại hàng tại quầy hoặc kho và hoàn tồn một lần hoặc chuyển kho lỗi. */
@@ -1134,13 +1341,22 @@ public class StaffController {
     return row;
   }
 
-  /** Kết ca đúng người mở, lưu tiền kiểm đếm và chờ chủ shop duyệt. */
+  /** Kết ca đúng người mở, chặn đóng ca nếu còn phiếu tiền mặt COD chờ xác nhận, lưu tiền kiểm đếm và chờ chủ shop duyệt. */
   @PostMapping("/pos/shifts/{id}/close")
   @Transactional
   @PreAuthorize("hasAnyRole('SHOP_ADMIN','STAFF_CASHIER')")
   public Map<String, Object> close(
       @PathVariable String id, @Valid @RequestBody ShiftMoney b, Authentication a) {
     db.one("SELECT MaNguoiDung FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE", a.getName());
+    long pendingCashCod =
+        db.count(
+            "SELECT COUNT(*) FROM QuyetToanCOD"
+                + " WHERE TrangThai='CHO_THU_NGAN_XAC_NHAN' AND PhuongThucNop='TIEN_MAT'");
+    Problem.require(
+        pendingCashCod == 0,
+        409,
+        "PENDING_COD_SETTLEMENT",
+        "Còn " + pendingCashCod + " phiếu nộp tiền mặt COD của shipper chờ xác nhận. Vui lòng xử lý trước khi kết ca.");
     Problem.require(
         db.exec(
                 "UPDATE CaLamViecThuNgan SET"
@@ -1325,13 +1541,13 @@ public class StaffController {
     return rows;
   }
 
-  /** Yêu cầu đếm lại / từ chối duyệt ca. */
+  /** Yêu cầu đếm lại / từ chối duyệt ca: đặt lại ThoiGianDongCa=NULL để không bỏ sót đơn phát sinh sau khi mở lại. */
   @PostMapping("/admin/shifts/{id}/reject")
   @PreAuthorize("hasRole('SHOP_ADMIN')")
   public Map<String, Object> rejectShift(@PathVariable String id, Authentication a) {
     Problem.require(
         db.exec(
-                "UPDATE CaLamViecThuNgan SET TrangThaiCa='DANG_MO' WHERE"
+                "UPDATE CaLamViecThuNgan SET TrangThaiCa='DANG_MO', ThoiGianDongCa=NULL WHERE"
                     + " MaCaLamViec=? AND TrangThaiCa='DA_DONG_CHO_DUYET'",
                 id)
             == 1,
@@ -1477,16 +1693,21 @@ public class StaffController {
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT' "
                 + "GROUP BY d.PhuongThucThanhToan");
 
+    String customerTierExpr =
+        "CASE WHEN d.MaNguoiDung IS NULL OR EXISTS ("
+            + "SELECT 1 FROM NguoiDung_VaiTro nv JOIN VaiTro vt ON vt.MaVaiTro=nv.MaVaiTro"
+            + " WHERE nv.MaNguoiDung=d.MaNguoiDung AND vt.TenVaiTro='ROLE_WALK_IN_CUSTOMER'"
+            + ") THEN 'VANG_LAI' ELSE COALESCE(u.HangThanhVien, 'VANG_LAI') END";
     List<Map<String, Object>> customers =
         db.rows(
-            "SELECT COALESCE(u.HangThanhVien, 'VANG_LAI') AS tier, "
+            "SELECT " + customerTierExpr + " AS tier, "
                 + "COUNT(DISTINCT d.MaDonHang) AS orderCount, "
                 + "COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS totalRevenue "
                 + "FROM DonHang d "
                 + "LEFT JOIN NguoiDung u ON u.MaNguoiDung = d.MaNguoiDung "
                 + "LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT' "
-                + "GROUP BY COALESCE(u.HangThanhVien, 'VANG_LAI')");
+                + "GROUP BY " + customerTierExpr);
 
     long totalOrders = db.count("SELECT COUNT(*) FROM DonHang");
     long returnedOrders = db.count("SELECT COUNT(*) FROM DonHang WHERE TrangThaiDonHang='TRA_HANG'");
@@ -1500,62 +1721,64 @@ public class StaffController {
         db.one(
             "SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS total "
                 + "FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
-                + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE', 'VIETQR_TAI_QUAY')");
+                + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE', 'VIETQR_TAI_QUAY', 'COD_VIETQR_KHI_NHAN')");
     var qrActual =
         db.one(
             "SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS total "
                 + "FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
-                + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE', 'VIETQR_TAI_QUAY') AND d.TrangThaiThanhToan='DA_THANH_TOAN'");
+                + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE', 'VIETQR_TAI_QUAY', 'COD_VIETQR_KHI_NHAN') AND d.TrangThaiThanhToan='DA_THANH_TOAN'");
 
     var cashExpected =
         db.one(
             "SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS total "
                 + "FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan='TIEN_MAT_TAI_QUAY'");
-    var cashActual =
+    // Tiền mặt POS thực tế phải trừ vốn đầu ca (TienMatDauCa) và tiền mặt COD shipper nộp vào két (QuyetToanCOD) để không đếm trùng 2 lần.
+    var cashActualRow =
         db.one(
-            "SELECT COALESCE((SELECT SUM(TienMatKiemDemThucTe) FROM CaLamViecThuNgan WHERE TienMatKiemDemThucTe IS NOT NULL), "
-                + "(SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan='TIEN_MAT_TAI_QUAY')) AS total");
+            "SELECT COALESCE("
+                + "(SELECT SUM(c.TienMatKiemDemThucTe - c.TienMatDauCa) "
+                + " - COALESCE((SELECT SUM(q.TongTienNop) FROM QuyetToanCOD q "
+                + " JOIN CaLamViecThuNgan c2 ON c2.MaCaLamViec=q.MaCaLamViec "
+                + " WHERE q.TrangThai='DA_QUYET_TOAN' AND q.PhuongThucNop='TIEN_MAT' "
+                + " AND c2.TienMatKiemDemThucTe IS NOT NULL), 0) "
+                + "FROM CaLamViecThuNgan c WHERE c.TienMatKiemDemThucTe IS NOT NULL), "
+                + "(SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) "
+                + "FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
+                + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan='TIEN_MAT_TAI_QUAY')) AS total");
+    BigDecimal cashActualVal = Db.money(cashActualRow, "total").max(BigDecimal.ZERO);
 
     var codExpectedRow =
         db.one(
             "SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS total "
                 + "FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan='COD_TIEN_MAT_KHI_NHAN'");
-    BigDecimal doorQrTotal = BigDecimal.ZERO;
-    for (var dq : db.runtime().find("doorvietqr", r -> true)) {
-      String oid = Db.text(dq, "orderId");
-      if (!oid.isBlank()) {
-        var r = db.rows("SELECT SoTienThuHo AS amt FROM DonHang WHERE MaDonHang=? AND TrangThaiDonHang='HOAN_TAT'", oid);
-        if (!r.isEmpty()) doorQrTotal = doorQrTotal.add(Db.money(r.getFirst(), "amt"));
-      }
-    }
-    BigDecimal codExpectedVal = Db.money(codExpectedRow, "total").subtract(doorQrTotal).max(BigDecimal.ZERO);
-    BigDecimal codConfirmedVal = BigDecimal.ZERO;
-    BigDecimal codPendingVal = BigDecimal.ZERO;
-    for (var s : db.runtime().find("codsettlements", r -> true)) {
-      String st = Db.text(s, "status");
-      if ("DA_QUYET_TOAN".equals(st)) codConfirmedVal = codConfirmedVal.add(Db.money(s, "amount"));
-      else if ("CHO_THU_NGAN_XAC_NHAN".equals(st)) codPendingVal = codPendingVal.add(Db.money(s, "amount"));
-    }
-    BigDecimal qrExpVal = Db.money(qrExpected, "total").add(doorQrTotal);
-    BigDecimal qrActVal = Db.money(qrActual, "total").add(doorQrTotal);
+    var codSettlementTotals =
+        db.one(
+            "SELECT COALESCE(SUM(CASE WHEN TrangThai='DA_QUYET_TOAN' THEN TongTienNop ELSE 0 END), 0) AS confirmed,"
+                + " COALESCE(SUM(CASE WHEN TrangThai='CHO_THU_NGAN_XAC_NHAN' THEN TongTienNop ELSE 0 END), 0) AS pending"
+                + " FROM QuyetToanCOD");
+    BigDecimal codExpectedVal = Db.money(codExpectedRow, "total").max(BigDecimal.ZERO);
+    BigDecimal codConfirmedVal = Db.money(codSettlementTotals, "confirmed");
+    BigDecimal codPendingVal = Db.money(codSettlementTotals, "pending");
+    BigDecimal qrExpVal = Db.money(qrExpected, "total");
+    BigDecimal qrActVal = Db.money(qrActual, "total");
 
     List<Map<String, Object>> flows = new ArrayList<>();
     flows.add(
         Map.of(
             "id", "qr",
             "label", "VietQR Online & Tại quầy",
-            "source", "Sao kê ngân hàng (gồm cả VietQR tại cửa)",
+            "source", "Sao kê ngân hàng (gồm cả COD VietQR khi nhận)",
             "expected", qrExpVal,
             "actual", qrActVal));
     flows.add(
         Map.of(
             "id", "cash",
             "label", "Tiền mặt két POS",
-            "source", "Biên bản kết ca thu ngân",
+            "source", "Biên bản kết ca thu ngân (đã loại trừ vốn đầu ca & COD)",
             "expected", cashExpected.getOrDefault("total", 0),
-            "actual", cashActual.getOrDefault("total", 0)));
+            "actual", cashActualVal));
     flows.add(
         Map.of(
             "id", "cod",
@@ -1773,19 +1996,49 @@ public class StaffController {
 
   private Map<String, String> mapOrderSettlementStatuses() {
     Map<String, String> out = new HashMap<>();
-    if (db.runtime() == null) return out;
-    for (var s : db.runtime().find("codsettlements", r -> true)) {
-      String st = Db.text(s, "status");
-      if (!Set.of("CHO_THU_NGAN_XAC_NHAN", "DA_QUYET_TOAN").contains(st)) continue;
-      if (s.get("orderIds") instanceof List<?> ids) {
-        for (Object id : ids) out.put(String.valueOf(id), st);
-      }
+    for (var row :
+        db.rows(
+            "SELECT d.MaDonHang AS orderId, q.TrangThai AS status"
+                + " FROM DonHang d JOIN QuyetToanCOD q ON q.MaQuyetToan = d.MaQuyetToan"
+                + " WHERE q.TrangThai IN ('CHO_THU_NGAN_XAC_NHAN', 'DA_QUYET_TOAN')")) {
+      out.put(Db.text(row, "orderId"), Db.text(row, "status"));
     }
     return out;
   }
 
+  @SuppressWarnings("unchecked")
   private Map<String, Object> decorateSettlement(Map<String, Object> raw) {
     var m = new LinkedHashMap<>(raw);
+    List<String> orderIds = List.of();
+    Object rawIds = m.remove("orderIdsJson");
+    if (rawIds instanceof List<?> list) {
+      orderIds = list.stream().map(String::valueOf).toList();
+    } else if (rawIds != null && !rawIds.toString().isBlank()) {
+      try {
+        orderIds = ((List<?>) json.readValue(rawIds.toString(), List.class))
+            .stream().map(String::valueOf).toList();
+      } catch (Exception ignored) {}
+    } else if (m.get("orderIds") instanceof List<?> list) {
+      orderIds = list.stream().map(String::valueOf).toList();
+    }
+    m.put("orderIds", orderIds);
+    m.put("orderCount", orderIds.size());
+    if (m.get("createdAt") != null) m.put("createdAt", m.get("createdAt").toString());
+
+    String status = Db.text(m, "status");
+    Object handlerId = m.remove("handlerId");
+    Object handlerName = m.remove("handlerName");
+    Object handledAt = m.remove("handledAt");
+    if ("DA_QUYET_TOAN".equals(status)) {
+      m.put("confirmedBy", handlerId);
+      m.put("confirmedByName", handlerName);
+      m.put("confirmedAt", handledAt == null ? null : handledAt.toString());
+    } else if ("TU_CHOI".equals(status)) {
+      m.put("rejectedBy", handlerId);
+      m.put("rejectedByName", handlerName);
+      m.put("rejectedAt", handledAt == null ? null : handledAt.toString());
+    }
+
     String id = Db.text(m, "id");
     long amt = Db.money(m, "amount").setScale(0, java.math.RoundingMode.HALF_UP).longValue();
     String addInfo = java.net.URLEncoder.encode("YFS QT " + id, java.nio.charset.StandardCharsets.UTF_8);
@@ -1804,43 +2057,35 @@ public class StaffController {
   }
 
   private Map<String, Object> buildShipperSettlementSummary(String shipperId) {
-    Map<String, String> settledMap = mapOrderSettlementStatuses();
-    Set<String> doorQrOrders = new HashSet<>();
-    for (var d : db.runtime().find("doorvietqr", r -> true)) {
-      doorQrOrders.add(Db.text(d, "orderId"));
-    }
-
-    var completedCod =
+    var unsettledOrders =
         db.rows(
             "SELECT MaDonHang AS orderId, TenNguoiNhan AS recipientName, SoDienThoaiNhan AS phone, "
                 + "DiaChiGiaoChiTiet AS address, SoTienThuHo AS collectAmount, NgayCapNhat AS deliveredAt "
                 + "FROM DonHang "
                 + "WHERE MaNguoiGiaoHang=? AND KenhBanHang='ONLINE_APP' AND TrangThaiDonHang='HOAN_TAT' "
-                + "AND PhuongThucThanhToan='COD_TIEN_MAT_KHI_NHAN' AND SoTienThuHo > 0 "
+                + "AND PhuongThucThanhToan='COD_TIEN_MAT_KHI_NHAN' AND SoTienThuHo > 0 AND MaQuyetToan IS NULL "
+                + "ORDER BY NgayCapNhat DESC",
+            shipperId);
+    var doorVietQrList =
+        db.rows(
+            "SELECT MaDonHang AS orderId, TenNguoiNhan AS recipientName, SoDienThoaiNhan AS phone, "
+                + "DiaChiGiaoChiTiet AS address, SoTienThuHo AS collectAmount, NgayCapNhat AS deliveredAt "
+                + "FROM DonHang "
+                + "WHERE MaNguoiGiaoHang=? AND KenhBanHang='ONLINE_APP' AND TrangThaiDonHang='HOAN_TAT' "
+                + "AND PhuongThucThanhToan='COD_VIETQR_KHI_NHAN' AND SoTienThuHo > 0 "
                 + "ORDER BY NgayCapNhat DESC",
             shipperId);
 
-    List<Map<String, Object>> unsettledOrders = new ArrayList<>();
-    List<Map<String, Object>> doorVietQrList = new ArrayList<>();
     BigDecimal unsettledAmount = BigDecimal.ZERO;
+    for (var o : unsettledOrders) unsettledAmount = unsettledAmount.add(Db.money(o, "collectAmount"));
     BigDecimal doorVietQrAmount = BigDecimal.ZERO;
-
-    for (var o : completedCod) {
-      String oid = Db.text(o, "orderId");
-      if (doorQrOrders.contains(oid)) {
-        doorVietQrList.add(o);
-        doorVietQrAmount = doorVietQrAmount.add(Db.money(o, "collectAmount"));
-      } else if (!settledMap.containsKey(oid)) {
-        unsettledOrders.add(o);
-        unsettledAmount = unsettledAmount.add(Db.money(o, "collectAmount"));
-      }
-    }
+    for (var o : doorVietQrList) doorVietQrAmount = doorVietQrAmount.add(Db.money(o, "collectAmount"));
 
     var mySettlements =
-        db.runtime()
-            .find("codsettlements", r -> shipperId.equals(Db.text(r, "shipperId")))
+        db.rows(
+                SETTLEMENT_SELECT + " WHERE q.MaNhanVienGiaoVan=? ORDER BY q.ThoiGianTao DESC, q.MaQuyetToan DESC",
+                shipperId)
             .stream()
-            .sorted((a, b) -> Db.text(b, "createdAt").compareTo(Db.text(a, "createdAt")))
             .map(this::decorateSettlement)
             .toList();
 
@@ -1885,60 +2130,56 @@ public class StaffController {
 
   private void populateShiftFinancials(Map<String, Object> row) {
     String sid = Db.text(row, "shiftId");
+    // Ưu tiên khớp chính xác DonHang.MaCaLamViec = c.MaCaLamViec; fallback mốc thời gian cho đơn lịch sử chưa gắn MaCaLamViec.
+    String shiftMatchClause =
+        " (d.MaCaLamViec = ? OR (d.MaCaLamViec IS NULL"
+            + " AND d.MaThuNgan = (SELECT MaThuNgan FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
+            + " AND d.NgayTao >= (SELECT ThoiGianMoCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
+            + " AND d.NgayTao < COALESCE((SELECT ThoiGianDongCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?), CURRENT_TIMESTAMP(6))))";
     var cashGross =
         db.one(
             "SELECT COALESCE(SUM(ct.SoLuong * ct.DonGiaLucDatHang), 0) AS gross"
                 + " FROM ChiTietDonHang ct JOIN DonHang d ON d.MaDonHang = ct.MaDonHang"
-                + " WHERE d.MaThuNgan = (SELECT MaThuNgan FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
+                + " WHERE" + shiftMatchClause
                 + " AND d.KenhBanHang = 'TAI_QUAY_POS' AND d.PhuongThucThanhToan = 'TIEN_MAT_TAI_QUAY'"
-                + " AND d.NgayTao >= (SELECT ThoiGianMoCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
-                + " AND d.NgayTao < COALESCE((SELECT ThoiGianDongCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?), CURRENT_TIMESTAMP(6))"
                 + " AND d.TrangThaiDonHang = 'HOAN_TAT'",
-            sid, sid, sid);
+            sid, sid, sid, sid);
     BigDecimal cashDiscounts =
         Db.money(
             db.one(
                 "SELECT COALESCE(SUM(TienGiamGia), 0) AS amount FROM DonHang d"
-                    + " WHERE d.MaThuNgan = (SELECT MaThuNgan FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
+                    + " WHERE" + shiftMatchClause
                     + " AND d.KenhBanHang = 'TAI_QUAY_POS' AND d.PhuongThucThanhToan = 'TIEN_MAT_TAI_QUAY'"
-                    + " AND d.NgayTao >= (SELECT ThoiGianMoCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
-                    + " AND d.NgayTao < COALESCE((SELECT ThoiGianDongCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?), CURRENT_TIMESTAMP(6))"
                     + " AND d.TrangThaiDonHang = 'HOAN_TAT'",
-                sid, sid, sid),
+                sid, sid, sid, sid),
             "amount");
     var qrGross =
         db.one(
             "SELECT COALESCE(SUM(ct.SoLuong * ct.DonGiaLucDatHang), 0) AS gross"
                 + " FROM ChiTietDonHang ct JOIN DonHang d ON d.MaDonHang = ct.MaDonHang"
-                + " WHERE d.MaThuNgan = (SELECT MaThuNgan FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
+                + " WHERE" + shiftMatchClause
                 + " AND d.KenhBanHang = 'TAI_QUAY_POS' AND d.PhuongThucThanhToan = 'VIETQR_TAI_QUAY'"
-                + " AND d.NgayTao >= (SELECT ThoiGianMoCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
-                + " AND d.NgayTao < COALESCE((SELECT ThoiGianDongCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?), CURRENT_TIMESTAMP(6))"
                 + " AND d.TrangThaiDonHang = 'HOAN_TAT'",
-            sid, sid, sid);
+            sid, sid, sid, sid);
     BigDecimal qrDiscounts =
         Db.money(
             db.one(
                 "SELECT COALESCE(SUM(TienGiamGia), 0) AS amount FROM DonHang d"
-                    + " WHERE d.MaThuNgan = (SELECT MaThuNgan FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
+                    + " WHERE" + shiftMatchClause
                     + " AND d.KenhBanHang = 'TAI_QUAY_POS' AND d.PhuongThucThanhToan = 'VIETQR_TAI_QUAY'"
-                    + " AND d.NgayTao >= (SELECT ThoiGianMoCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?)"
-                    + " AND d.NgayTao < COALESCE((SELECT ThoiGianDongCa FROM CaLamViecThuNgan WHERE MaCaLamViec = ?), CURRENT_TIMESTAMP(6))"
                     + " AND d.TrangThaiDonHang = 'HOAN_TAT'",
-                sid, sid, sid),
+                sid, sid, sid, sid),
             "amount");
 
-    BigDecimal codCashIn = BigDecimal.ZERO;
-    int codSettlementCount = 0;
-    if (db.runtime() != null) {
-      for (var s : db.runtime().find("codsettlements",
-          r -> "DA_QUYET_TOAN".equals(Db.text(r, "status"))
-              && "TIEN_MAT".equals(Db.text(r, "method"))
-              && sid.equals(Db.text(r, "shiftId")))) {
-        codCashIn = codCashIn.add(Db.money(s, "amount"));
-        codSettlementCount++;
-      }
-    }
+    var codRows =
+        db.rows(
+            "SELECT COALESCE(SUM(TongTienNop), 0) AS total, COUNT(*) AS cnt"
+                + " FROM QuyetToanCOD"
+                + " WHERE MaCaLamViec=? AND TrangThai='DA_QUYET_TOAN' AND PhuongThucNop='TIEN_MAT'",
+            sid);
+    BigDecimal codCashIn = codRows.isEmpty() ? BigDecimal.ZERO : Db.money(codRows.getFirst(), "total");
+    int codSettlementCount =
+        codRows.isEmpty() ? 0 : ((Number) codRows.getFirst().getOrDefault("cnt", 0)).intValue();
 
     BigDecimal cashSales = Db.money(cashGross, "gross").subtract(cashDiscounts).max(BigDecimal.ZERO);
     BigDecimal vietQrSales = Db.money(qrGross, "gross").subtract(qrDiscounts).max(BigDecimal.ZERO);
@@ -1953,57 +2194,32 @@ public class StaffController {
   private List<Map<String, Object>> syncAndListDamagedItems() {
     var historical =
         db.rows(
-            "SELECT b.MaBienDong AS movementId, b.MaThamChieu AS orderId, b.MaBienThe AS variantId, "
-                + "bt.MaQuanLyHangHoa AS sku, COALESCE(s.TenSanPham, 'Sản phẩm') AS productName, "
-                + "bt.TenMau AS colorName, bt.KichCo AS size, "
+            "SELECT b.MaThamChieu AS orderId, b.MaBienThe AS variantId, "
                 + "COALESCE((SELECT c.SoLuong FROM ChiTietDonHang c WHERE c.MaDonHang=b.MaThamChieu AND c.MaBienThe=b.MaBienThe LIMIT 1), 1) AS quantity, "
-                + "b.MaNhanVienThucHien AS recordedBy, COALESCE(u.HoVaTen, b.MaNhanVienThucHien) AS recordedByName, "
-                + "b.NgayThucHien AS recordedAt, b.GhiChu AS note "
+                + "b.MaNhanVienThucHien AS recordedBy, b.GhiChu AS note "
                 + "FROM BienDongKho b "
-                + "LEFT JOIN BienTheSanPham bt ON bt.MaBienThe=b.MaBienThe "
-                + "LEFT JOIN SanPham s ON s.MaSanPham=bt.MaSanPham "
-                + "LEFT JOIN NguoiDung u ON u.MaNguoiDung=b.MaNhanVienThucHien "
-                + "WHERE b.GhiChu='Hàng hoàn lỗi - chuyển kho chờ thanh lý' "
+                + "WHERE b.GhiChu='Hàng hoàn lỗi - chuyển kho chờ thanh lý' AND b.MaThamChieu IS NOT NULL "
+                + "AND NOT EXISTS (SELECT 1 FROM KhoHangLoi k WHERE k.MaDonHang=b.MaThamChieu AND k.MaBienThe=b.MaBienThe) "
                 + "ORDER BY b.NgayThucHien DESC");
     for (var h : historical) {
       String orderId = Db.text(h, "orderId");
       String variantId = Db.text(h, "variantId");
-      String dmgId = orderId.isBlank() ? ("HL-" + Db.text(h, "movementId")) : ("HL-" + orderId + "-" + variantId);
-      var existing = db.runtime().findById("damageditems", dmgId);
-      if (existing == null) {
-        db.runtime()
-            .put(
-                "damageditems",
-                dmgId,
-                RuntimeState.row(
-                    "id", dmgId,
-                    "orderId", orderId,
-                    "variantId", variantId,
-                    "sku", Db.text(h, "sku"),
-                    "productName", Db.text(h, "productName"),
-                    "colorName", Db.text(h, "colorName"),
-                    "size", Db.text(h, "size"),
-                    "quantity", ((Number) h.getOrDefault("quantity", 1)).intValue(),
-                    "disposition", "CHO_XU_LY_LOI",
-                    "recordedBy", Db.text(h, "recordedBy"),
-                    "recordedByName", Db.text(h, "recordedByName"),
-                    "recordedAt", h.get("recordedAt") == null ? java.time.Instant.now().toString() : h.get("recordedAt").toString(),
-                    "note", Db.text(h, "note")));
-      } else if (Db.text(existing, "recordedByName").isBlank() && !Db.text(h, "recordedByName").isBlank()) {
-        db.runtime().patch("damageditems", dmgId, "recordedByName", Db.text(h, "recordedByName"));
-      }
+      if (orderId.isBlank() || variantId.isBlank()) continue;
+      int qty = Math.max(1, ((Number) h.getOrDefault("quantity", 1)).intValue());
+      db.exec(
+          "INSERT IGNORE INTO KhoHangLoi(MaHangLoi,MaDonHang,MaBienThe,SoLuong,TrangThaiXuLy,GhiChu,MaNguoiGhiNhan)"
+              + " VALUES(?,?,?,?,'CHO_XU_LY_LOI',?,?)",
+          db.nextId("HL"),
+          orderId,
+          variantId,
+          qty,
+          Db.text(h, "note"),
+          Db.text(h, "recordedBy").isBlank() ? null : Db.text(h, "recordedBy"));
     }
-    return db.runtime()
-        .find("damageditems", r -> true)
-        .stream()
-        .sorted(
-            (a, b) -> {
-              boolean aPending = "CHO_XU_LY_LOI".equals(Db.text(a, "disposition"));
-              boolean bPending = "CHO_XU_LY_LOI".equals(Db.text(b, "disposition"));
-              if (aPending != bPending) return aPending ? -1 : 1;
-              return Db.text(b, "recordedAt").compareTo(Db.text(a, "recordedAt"));
-            })
-        .toList();
+    return db.rows(
+        DAMAGED_SELECT
+            + " ORDER BY CASE WHEN k.TrangThaiXuLy='CHO_XU_LY_LOI' THEN 0 ELSE 1 END,"
+            + " k.ThoiGianGhiNhan DESC, k.MaHangLoi DESC");
   }
 
   /** Đọc quyền từ Authentication đã được nạp lại từ DB. */

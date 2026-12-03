@@ -43,7 +43,8 @@ public class InventoryService {
             && after >= 0 && after <= 1000000000,
         409,
         "STOCK_INSUFFICIENT",
-        "Tồn kho không đủ hoặc số lượng điều chỉnh không hợp lệ.");
+        "Tồn kho không đủ hoặc số lượng điều chỉnh không hợp lệ.",
+        java.util.Map.of("variantId", variant, "availableStock", before));
     db.exec("UPDATE BienTheSanPham SET SoLuongTonKho=? WHERE MaBienThe=?", after, variant);
     db.exec(
         "INSERT INTO"

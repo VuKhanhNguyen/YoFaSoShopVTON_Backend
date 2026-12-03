@@ -12,34 +12,33 @@ import java.util.HashMap;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import tools.jackson.databind.json.JsonMapper;
 
 class MediaServiceTest {
   @TempDir Path tempDir;
 
   @Test
   void saveLargeImageUpTo50MbSucceeds() throws Exception {
-    var mapper = JsonMapper.builder().build();
-    try (var runtime = new RuntimeState(tempDir.resolve("registry").toString(), mapper)) {
-      var db = mock(Db.class);
-      when(db.runtime()).thenReturn(runtime);
-      when(db.one(anyString(), any())).thenReturn(new HashMap<>());
-      var client = mock(AiClient.class);
-      var r2 = mock(R2Storage.class);
+    var db = mock(Db.class);
+    when(db.one(anyString(), any())).thenReturn(new HashMap<>());
+    var client = mock(AiClient.class);
+    var r2 = mock(R2Storage.class);
 
-      var media = new MediaService(tempDir.resolve("storage").toString(), db, client, r2, "");
+    var media = new MediaService(tempDir.resolve("storage").toString(), db, client, r2, "");
 
-      // Tạo ảnh 1800x1200 (>1600px)
-      var bi = new BufferedImage(1800, 1200, BufferedImage.TYPE_INT_RGB);
-      var out = new ByteArrayOutputStream();
-      ImageIO.write(bi, "png", out);
-      byte[] largePng = out.toByteArray();
+    // Tạo ảnh 1800x1200 (>1600px)
+    var bi = new BufferedImage(1800, 1200, BufferedImage.TYPE_INT_RGB);
+    var out = new ByteArrayOutputStream();
+    ImageIO.write(bi, "png", out);
+    byte[] largePng = out.toByteArray();
 
-      var saved = media.save("owner-test", "garment", largePng, false);
-      assertNotNull(saved.get("assetId"));
-      assertEquals(1800, saved.get("width"));
-      assertEquals(1200, saved.get("height"));
-    }
+    var saved = media.save("owner-test", "garment", largePng, false);
+    String assetId = saved.get("assetId").toString();
+    assertNotNull(assetId);
+    assertEquals(1800, saved.get("width"));
+    assertEquals(1200, saved.get("height"));
+    assertEquals("garment", media.owned(assetId, "owner-test").get("RoleName"));
+    assertThrows(Problem.class, () -> media.owned(assetId, "other-user"));
+    verify(db, never()).exec(contains("TepPhuongTien"), any());
   }
 
   @Test

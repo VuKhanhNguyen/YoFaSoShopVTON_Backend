@@ -101,10 +101,11 @@ public class OrderService {
     row.put(
         "total", subtotal.subtract(Db.money(row, "discount")).add(Db.money(row, "shippingFee")));
     enrichDeliveryMeta(row);
+    enrichLoyaltyMeta(row);
     return row;
   }
 
-  /** Chuẩn hóa đường dẫn ảnh POD bảo mật và phương thức thực thu khi giao hàng (không lộ key nội bộ R2). */
+  /** Chuẩn hóa đường dẫn ảnh POD bảo mật và phương thức thực thu khi giao hàng (đọc trực tiếp từ DonHang.PhuongThucThanhToan). */
   public void enrichDeliveryMeta(Map<String, Object> row) {
     if (row == null) return;
     String id = Db.text(row, "orderId");
@@ -112,20 +113,35 @@ public class OrderService {
     row.put("hasPodPhoto", !podKey.isBlank());
     row.put("podPhotoUrl", podKey.isBlank() ? null : "/api/v1/orders/" + id + "/pod-photo");
     row.remove("podKey");
-    Map<String, Object> doorQr = null;
-    try {
-      if (db.runtime() != null && !id.isBlank()) {
-        doorQr = db.runtime().findById("doorvietqr", id);
-      }
-    } catch (Exception ignored) {}
-    if (doorQr != null) {
+    String pm = Db.text(row, "paymentMethod");
+    if ("COD_VIETQR_KHI_NHAN".equals(pm)) {
       row.put("collectedViaVietQr", true);
       row.put("collectedMethod", "VIETQR_SHOP_TAI_CUA");
     } else if ("HOAN_TAT".equals(row.get("status"))
-        && "COD_TIEN_MAT_KHI_NHAN".equals(row.get("paymentMethod"))) {
+        && "COD_TIEN_MAT_KHI_NHAN".equals(pm)) {
       row.put("collectedViaVietQr", false);
       row.put("collectedMethod", "TIEN_MAT");
     }
+  }
+
+  /** Bổ sung số điểm đã đổi và số tiền giảm từ điểm cho chi tiết đơn / biên lai POS từ sổ cái LichSuDiemThuong. */
+  private void enrichLoyaltyMeta(Map<String, Object> row) {
+    if (row == null) return;
+    String id = Db.text(row, "orderId");
+    if (id.isBlank()) return;
+    int redeemed = 0;
+    try {
+      var ptsRows =
+          db.rows(
+              "SELECT COALESCE(SUM(ABS(SoDiemThayDoi)), 0) AS pts FROM LichSuDiemThuong"
+                  + " WHERE MaDonHang=? AND LoaiGiaoDich='DOI_GIAM_GIA'",
+              id);
+      if (!ptsRows.isEmpty() && ptsRows.getFirst().get("pts") != null) {
+        redeemed = ((Number) ptsRows.getFirst().get("pts")).intValue();
+      }
+    } catch (Exception ignored) {}
+    row.put("pointsRedeemed", redeemed);
+    row.put("pointsDiscount", BigDecimal.valueOf((long) redeemed * LOYALTY_VND_PER_POINT));
   }
 
   /** Lịch sử đơn của khách kèm snapshot dòng hàng, ảnh đúng biến thể màu và tổng tiền tính từ DB. */
@@ -163,6 +179,7 @@ public class OrderService {
       r.put(
           "total", subtotal.subtract(Db.money(r, "discount")).add(Db.money(r, "shippingFee")));
       enrichDeliveryMeta(r);
+      enrichLoyaltyMeta(r);
     }
     return rows;
   }
@@ -172,7 +189,7 @@ public class OrderService {
     db.one("SELECT MaDonHang FROM DonHang WHERE MaDonHang=? AND MaNguoiDung=?", id, owner);
   }
 
-  /** Tạo online/POS; không nhận đơn giá, phí ship hay tổng tiền do client tính. */
+  /** Tạo online/POS; không nhận đơn giá, phí ship hay tổng tiền do client tính; khóa điểm thưởng & xử lý 3 ngưỡng VietQR. */
   @Transactional
   public Map<String, Object> create(
       String actor, String key, OrderController.Checkout b, boolean pos) {
@@ -184,10 +201,6 @@ public class OrderService {
     if (!pos)
       address =
           db.one("SELECT * FROM SoDiaChi WHERE MaDiaChi=? AND MaNguoiDung=?", b.addressId(), actor);
-    if (customer != null)
-      db.one(
-          "SELECT MaNguoiDung FROM NguoiDung WHERE MaNguoiDung=? AND TrangThaiHoatDong='HOAT_DONG'",
-          customer);
     String shift = null;
     if (pos) {
       var s =
@@ -196,6 +209,18 @@ public class OrderService {
                   + " FOR UPDATE",
               actor);
       shift = Db.text(s, "MaCaLamViec");
+    }
+    Map<String, Object> customerRow = null;
+    int availablePoints = 0;
+    if (customer != null && !customer.isBlank()) {
+      customerRow =
+          db.one(
+              "SELECT MaNguoiDung,HoVaTen,SoDienThoai,DiemTichLuy,HangThanhVien FROM NguoiDung"
+                  + " WHERE MaNguoiDung=? AND TrangThaiHoatDong='HOAT_DONG' FOR UPDATE",
+              customer);
+      availablePoints = ((Number) customerRow.getOrDefault("DiemTichLuy", 0)).intValue();
+    } else {
+      customer = null;
     }
     var items = new TreeMap<String, Integer>();
     var itemSessionHints = new HashMap<String, String>();
@@ -221,7 +246,10 @@ public class OrderService {
               && "DANG_BAN".equals(v.get("TrangThai")),
           409,
           "PRODUCT_UNAVAILABLE",
-          "Sản phẩm/SKU đã ngừng bán.");
+          "Sản phẩm/SKU đã ngừng bán.",
+          Map.of(
+              "variantId", e.getKey(),
+              "availableStock", Math.max(0, ((Number) v.getOrDefault("SoLuongTonKho", 0)).intValue())));
       var price =
           v.get("GiaKhuyenMai") == null ? Db.money(v, "GiaNiemYet") : Db.money(v, "GiaKhuyenMai");
       v.put("quantity", e.getValue());
@@ -230,7 +258,19 @@ public class OrderService {
       priceByVariant.put(e.getKey(), price);
       subtotal = subtotal.add(price.multiply(BigDecimal.valueOf(e.getValue())));
     }
-    var quote = computeQuote(customer, items, priceByVariant, itemSessionHints, b.voucher(), b.sessionId(), pos, true);
+    var quote =
+        computeQuote(
+            customer,
+            items,
+            priceByVariant,
+            itemSessionHints,
+            b.voucher(),
+            b.sessionId(),
+            b.redeemPoints(),
+            Boolean.TRUE.equals(b.useLoyaltyPoints()),
+            availablePoints,
+            pos,
+            true);
     BigDecimal comboDiscount = quote.comboDiscount();
     BigDecimal discount = quote.totalDiscount();
     BigDecimal shippingFee = quote.shippingFee();
@@ -250,21 +290,42 @@ public class OrderService {
         isVietQr = true;
       }
     }
-    if (pos)
+
+    // Xử lý 3 ngưỡng thanh toán VietQR khi đổi điểm thưởng
+    boolean paidByPoints = quote.redeemedPoints() > 0 && total.compareTo(BigDecimal.ZERO) == 0;
+    if (paidByPoints) {
+      method = "DIEM_THUONG";
+      isVietQr = false;
+    } else if (isVietQr
+        && total.compareTo(BigDecimal.ZERO) > 0
+        && total.compareTo(VIETQR_MIN_AMOUNT) < 0) {
+      throw new Problem(
+          422,
+          "VIETQR_MIN_AMOUNT",
+          "Chuyển khoản VietQR áp dụng cho số tiền thanh toán từ 10.000đ. Vui lòng chọn tiền mặt/COD hoặc điều chỉnh số điểm quy đổi.",
+          Map.of("finalAmount", total, "minAmount", VIETQR_MIN_AMOUNT));
+    }
+
+    if (pos && total.compareTo(BigDecimal.ZERO) > 0) {
       Problem.require(
           b.cashReceived() != null && b.cashReceived().compareTo(total) >= 0,
           422,
           "CASH_INSUFFICIENT",
           "Số tiền khách đưa chưa đủ.");
+    }
+
     String name =
         pos
-            ? (customer == null
+            ? (customerRow == null
                 ? "Khách tại quầy"
-                : Db.text(
-                    db.one("SELECT HoVaTen FROM NguoiDung WHERE MaNguoiDung=?", customer),
-                    "HoVaTen"))
+                : Db.text(customerRow, "HoVaTen"))
             : Db.text(address, "TenNguoiNhan");
-    String phone = pos ? "0000000000" : Db.text(address, "SoDienThoaiNhan");
+    String phone =
+        pos
+            ? (customerRow != null && !Db.text(customerRow, "SoDienThoai").isBlank()
+                ? Db.text(customerRow, "SoDienThoai")
+                : "0000000000")
+            : Db.text(address, "SoDienThoaiNhan");
     String addressText =
         pos
             ? null
@@ -275,21 +336,29 @@ public class OrderService {
                 + Db.text(address, "TinhThanhPho");
     Problem.require(addressText == null || addressText.length() <= 255, 422, "ADDRESS_TOO_LONG",
         "Địa chỉ giao hàng vượt 255 ký tự; cập nhật sổ địa chỉ trước khi đặt hàng.");
-    String orderNote = null;
+    List<String> noteParts = new ArrayList<>();
     if (comboDiscount.compareTo(BigDecimal.ZERO) > 0) {
-      orderNote = "Ưu đãi Combo VTON -5%: -" + comboDiscount.setScale(0, RoundingMode.HALF_UP) + "đ";
-      if (quote.voucherCode() != null && quote.voucherDiscount().compareTo(BigDecimal.ZERO) > 0) {
-        orderNote += " | Voucher " + quote.voucherCode() + ": -" + quote.voucherDiscount().setScale(0, RoundingMode.HALF_UP) + "đ";
-      }
+      noteParts.add("Ưu đãi Combo VTON -5%: -" + comboDiscount.setScale(0, RoundingMode.HALF_UP) + "đ");
     }
+    if (quote.voucherCode() != null && quote.voucherDiscount().compareTo(BigDecimal.ZERO) > 0) {
+      noteParts.add("Voucher " + quote.voucherCode() + ": -" + quote.voucherDiscount().setScale(0, RoundingMode.HALF_UP) + "đ");
+    }
+    if (quote.redeemedPoints() > 0 && quote.pointsDiscount().compareTo(BigDecimal.ZERO) > 0) {
+      noteParts.add("Đổi " + quote.redeemedPoints() + " điểm thưởng: -" + quote.pointsDiscount().setScale(0, RoundingMode.HALF_UP) + "đ");
+    }
+    String orderNote = noteParts.isEmpty() ? null : String.join(" | ", noteParts);
+    if (orderNote != null && orderNote.length() > 255) orderNote = orderNote.substring(0, 255);
+
+    boolean paidNow = pos || paidByPoints;
     db.exec(
         "INSERT INTO"
-            + " DonHang(MaDonHang,MaNguoiDung,KenhBanHang,MaThuNgan,MaDiaChiGiaoHang,TenNguoiNhan,SoDienThoaiNhan,DiaChiGiaoChiTiet,TienGiamGia,PhiVanChuyen,PhuongThucThanhToan,TrangThaiThanhToan,TrangThaiDonHang,SoTienThuHo,MaKhuyenMai,GhiChuDonHang)"
-            + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            + " DonHang(MaDonHang,MaNguoiDung,KenhBanHang,MaThuNgan,MaCaLamViec,MaDiaChiGiaoHang,TenNguoiNhan,SoDienThoaiNhan,DiaChiGiaoChiTiet,TienGiamGia,PhiVanChuyen,PhuongThucThanhToan,TrangThaiThanhToan,TrangThaiDonHang,SoTienThuHo,MaKhuyenMai,GhiChuDonHang)"
+            + " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         id,
         customer,
         pos ? "TAI_QUAY_POS" : "ONLINE_APP",
         pos ? actor : null,
+        pos ? shift : null,
         pos ? null : b.addressId(),
         name,
         phone,
@@ -297,9 +366,9 @@ public class OrderService {
         discount,
         shippingFee,
         method,
-        pos ? "DA_THANH_TOAN" : "CHUA_THANH_TOAN",
+        paidNow ? "DA_THANH_TOAN" : "CHUA_THANH_TOAN",
         pos ? "HOAN_TAT" : "CHO_XAC_NHAN",
-        (pos || isVietQr) ? BigDecimal.ZERO : total,
+        (paidNow || isVietQr) ? BigDecimal.ZERO : total,
         quote.promotionId(),
         orderNote);
     if (quote.promotionId() != null && customer != null) {
@@ -311,8 +380,22 @@ public class OrderService {
             customer, quote.promotionId(), pos ? "DA_DUNG" : "CHUA_DUNG", id);
       } catch (Exception ignored) {}
     }
-    if (pos)
+    if (paidNow) {
       db.exec("UPDATE DonHang SET ThoiGianThanhToan=CURRENT_TIMESTAMP WHERE MaDonHang=?", id);
+    }
+    // Trừ điểm thưởng đã quy đổi ngay khi tạo đơn và ghi sổ cái LichSuDiemThuong (trong cùng transaction khóa FOR UPDATE)
+    if (customer != null && quote.redeemedPoints() > 0) {
+      int balanceAfterRedeem = Math.max(0, availablePoints - quote.redeemedPoints());
+      db.exec("UPDATE NguoiDung SET DiemTichLuy=? WHERE MaNguoiDung=?", balanceAfterRedeem, customer);
+      recordLoyaltyLedger(
+          customer,
+          id,
+          "DOI_GIAM_GIA",
+          -quote.redeemedPoints(),
+          balanceAfterRedeem,
+          "Đổi " + quote.redeemedPoints() + " điểm giảm "
+              + quote.pointsDiscount().setScale(0, RoundingMode.HALF_UP) + "đ cho đơn #" + id);
+    }
     for (var v : snapshots) {
       String variant = Db.text(v, "MaBienThe");
       int quantity = (int) v.get("quantity");
@@ -371,6 +454,10 @@ public class OrderService {
 
   private static final BigDecimal FREE_SHIP_THRESHOLD = BigDecimal.valueOf(1_000_000);
   private static final BigDecimal DEFAULT_SHIPPING_FEE = BigDecimal.valueOf(30_000);
+  public static final int LOYALTY_POINT_STEP = 10;
+  public static final int LOYALTY_VND_PER_POINT = 100;
+  public static final int LOYALTY_MAX_REDEEM_POINTS = 500;
+  public static final BigDecimal VIETQR_MIN_AMOUNT = BigDecimal.valueOf(10_000);
 
   private record QuoteInternal(
       BigDecimal subtotal,
@@ -382,20 +469,38 @@ public class OrderService {
       String voucherName,
       String voucherType,
       String promotionId,
+      int availablePoints,
+      int maxRedeemablePoints,
+      int redeemedPoints,
+      BigDecimal pointsDiscount,
       BigDecimal totalDiscount,
       BigDecimal shippingFee,
       String shippingFreeReason,
       BigDecimal total,
+      boolean vietQrAllowed,
       List<Map<String, Object>> discountDetails,
       Map<String, String> variantSessionMap,
       String voucherWarning) {}
 
-  /** Báo giá chính thức phía server: Combo VTON -5% trước, Voucher trên (subtotal - comboDiscount), thống nhất phí ship. */
+  /** Báo giá tương thích ngược (không truyền tham số điểm thưởng). */
   public Map<String, Object> quoteOrder(
       String customerId,
       List<OrderController.Item> rawItems,
       String voucherCode,
       String requestSessionId,
+      boolean pos,
+      boolean consume) {
+    return quoteOrder(customerId, rawItems, voucherCode, requestSessionId, null, false, pos, consume);
+  }
+
+  /** Báo giá chính thức phía server: Combo VTON -5% -> Voucher -> Đổi điểm bội số 10 (tối đa 500 điểm) + phí ship. */
+  public Map<String, Object> quoteOrder(
+      String customerId,
+      List<OrderController.Item> rawItems,
+      String voucherCode,
+      String requestSessionId,
+      Integer redeemPoints,
+      boolean useLoyaltyPoints,
       boolean pos,
       boolean consume) {
     var items = new TreeMap<String, Integer>();
@@ -411,7 +516,26 @@ public class OrderService {
       var v = db.one("SELECT COALESCE(GiaKhuyenMai,GiaNiemYet) AS price FROM BienTheSanPham WHERE MaBienThe=?", vid);
       prices.put(vid, Db.money(v, "price"));
     }
-    var q = computeQuote(customerId, items, prices, hints, voucherCode, requestSessionId, pos, consume);
+    int availablePoints = 0;
+    if (customerId != null && !customerId.isBlank()) {
+      var uRows = db.rows("SELECT DiemTichLuy FROM NguoiDung WHERE MaNguoiDung=?", customerId);
+      if (!uRows.isEmpty() && uRows.getFirst().get("DiemTichLuy") != null) {
+        availablePoints = ((Number) uRows.getFirst().get("DiemTichLuy")).intValue();
+      }
+    }
+    var q =
+        computeQuote(
+            customerId,
+            items,
+            prices,
+            hints,
+            voucherCode,
+            requestSessionId,
+            redeemPoints,
+            useLoyaltyPoints,
+            availablePoints,
+            pos,
+            consume);
     var res = new LinkedHashMap<String, Object>();
     res.put("subtotal", q.subtotal());
     res.put("comboEligible", q.comboDiscount().compareTo(BigDecimal.ZERO) > 0);
@@ -423,6 +547,10 @@ public class OrderService {
     res.put("voucherName", q.voucherName());
     res.put("voucherType", q.voucherType());
     res.put("promotionId", q.promotionId());
+    res.put("availablePoints", q.availablePoints());
+    res.put("maxRedeemablePoints", q.maxRedeemablePoints());
+    res.put("redeemedPoints", q.redeemedPoints());
+    res.put("pointsDiscount", q.pointsDiscount());
     res.put("discount", q.totalDiscount());
     res.put("totalDiscount", q.totalDiscount());
     res.put("shippingFee", q.shippingFee());
@@ -433,6 +561,8 @@ public class OrderService {
             : BigDecimal.ZERO);
     res.put("shippingFreeReason", q.shippingFreeReason());
     res.put("total", q.total());
+    res.put("finalAmount", q.total());
+    res.put("vietQrAllowed", q.vietQrAllowed());
     res.put("discountDetails", q.discountDetails());
     if (q.voucherWarning() != null) res.put("voucherWarning", q.voucherWarning());
     return res;
@@ -445,6 +575,9 @@ public class OrderService {
       Map<String, String> itemSessionHints,
       String rawVoucherCode,
       String requestSessionId,
+      Integer requestedRedeemPoints,
+      boolean useLoyaltyPoints,
+      int availablePoints,
       boolean pos,
       boolean consume) {
     BigDecimal subtotal = BigDecimal.ZERO;
@@ -542,20 +675,79 @@ public class OrderService {
 
     String cleanCode = rawVoucherCode == null ? "" : rawVoucherCode.trim();
     if (!cleanCode.isBlank()) {
+      boolean isBirthdayVoucher = "BIRTHDAY15".equalsIgnoreCase(cleanCode);
+      boolean blockedByEligibility = false;
+      if (isBirthdayVoucher) {
+        if (customerId == null || customerId.isBlank()) {
+          blockedByEligibility = true;
+          if (consume) throw new Problem(422, "BIRTHDAY_CUSTOMER_REQUIRED", "Cần gắn khách hàng hội viên để dùng mã sinh nhật BIRTHDAY15.");
+          voucherWarning = "Cần đăng nhập hoặc gắn hội viên để sử dụng mã BIRTHDAY15.";
+        } else {
+          long hasCustomerRole =
+              db.count(
+                  "SELECT COUNT(*) FROM NguoiDung_VaiTro nv JOIN VaiTro vt ON vt.MaVaiTro=nv.MaVaiTro"
+                      + " WHERE nv.MaNguoiDung=? AND vt.TenVaiTro='ROLE_CUSTOMER'",
+                  customerId);
+          if (hasCustomerRole == 0) {
+            blockedByEligibility = true;
+            if (consume) throw new Problem(403, "BIRTHDAY_CUSTOMER_ONLY", "Ưu đãi sinh nhật BIRTHDAY15 chỉ áp dụng cho khách hàng có tài khoản thành viên.");
+            voucherWarning = "Mã BIRTHDAY15 chỉ áp dụng cho khách hàng có tài khoản thành viên.";
+          } else {
+            var dobRows = db.rows("SELECT NgaySinh FROM NguoiDung WHERE MaNguoiDung=?", customerId);
+            boolean inBirthMonth = false;
+            if (!dobRows.isEmpty() && dobRows.getFirst().get("NgaySinh") != null) {
+              Object rawDob = dobRows.getFirst().get("NgaySinh");
+              try {
+                java.time.LocalDate dob =
+                    rawDob instanceof java.sql.Date sd
+                        ? sd.toLocalDate()
+                        : java.time.LocalDate.parse(rawDob.toString().substring(0, 10));
+                inBirthMonth = dob.getMonthValue() == java.time.LocalDate.now().getMonthValue();
+              } catch (Exception ignored) {}
+            }
+            if (!inBirthMonth) {
+              blockedByEligibility = true;
+              if (consume) throw new Problem(422, "BIRTHDAY_NOT_IN_MONTH", "Mã BIRTHDAY15 chỉ áp dụng trong suốt tháng sinh nhật của khách hàng.");
+              voucherWarning = "Mã BIRTHDAY15 chỉ áp dụng trong tháng sinh nhật của bạn.";
+            }
+          }
+        }
+      }
+
       boolean alreadyUsed = false;
-      if (customerId != null && !customerId.isBlank()) {
-        long usedInOtherOrder =
-            db.count(
-                "SELECT COUNT(*) FROM DonHang WHERE MaNguoiDung=? AND MaKhuyenMai=(SELECT MaKhuyenMai FROM KhuyenMai WHERE MaPhieuGiamGia=?) AND TrangThaiDonHang NOT IN ('DA_HUY', 'TRA_HANG')",
+      if (!blockedByEligibility && customerId != null && !customerId.isBlank()) {
+        long usedInOtherOrder = isBirthdayVoucher
+            ? db.count(
+                "SELECT COUNT(*) FROM DonHang WHERE MaNguoiDung=?"
+                    + " AND MaKhuyenMai=(SELECT MaKhuyenMai FROM KhuyenMai WHERE MaPhieuGiamGia=?)"
+                    + " AND YEAR(NgayTao)=YEAR(CURRENT_DATE)"
+                    + " AND TrangThaiDonHang NOT IN ('DA_HUY', 'TRA_HANG')",
+                customerId,
+                cleanCode)
+            : db.count(
+                "SELECT COUNT(*) FROM DonHang WHERE MaNguoiDung=?"
+                    + " AND MaKhuyenMai=(SELECT MaKhuyenMai FROM KhuyenMai WHERE MaPhieuGiamGia=?)"
+                    + " AND TrangThaiDonHang NOT IN ('DA_HUY', 'TRA_HANG')",
                 customerId,
                 cleanCode);
         alreadyUsed = usedInOtherOrder > 0;
         if (consume) {
-          Problem.require(!alreadyUsed, 409, "VOUCHER_ALREADY_USED", "Bạn đã sử dụng mã voucher này trong một đơn hàng trước đó.");
+          Problem.require(
+              !alreadyUsed,
+              409,
+              "VOUCHER_ALREADY_USED",
+              isBirthdayVoucher
+                  ? "Bạn đã sử dụng ưu đãi sinh nhật BIRTHDAY15 trong năm nay rồi."
+                  : "Bạn đã sử dụng mã voucher này trong một đơn hàng trước đó.");
         }
       }
-      if (alreadyUsed) {
-        voucherWarning = "Bạn đã sử dụng mã " + cleanCode + " trong đơn hàng trước đó.";
+      if (blockedByEligibility) {
+        // voucherWarning already set for quote mode
+      } else if (alreadyUsed) {
+        voucherWarning =
+            isBirthdayVoucher
+                ? "Bạn đã sử dụng ưu đãi sinh nhật BIRTHDAY15 trong năm nay rồi."
+                : "Bạn đã sử dụng mã " + cleanCode + " trong đơn hàng trước đó.";
       } else {
         var promoRows =
             db.rows(
@@ -609,7 +801,16 @@ public class OrderService {
       }
     }
 
-    // 3. Shipping fee calculation
+    // 3. Loyalty points redemption on remaining goods subtotal (multiples of 10 pts = 1,000đ, max 500 pts = 50,000đ, never applied to shipping)
+    BigDecimal subtotalAfterVoucher = subtotalAfterCombo.subtract(voucherDiscount).max(BigDecimal.ZERO);
+    int safeAvailable = customerId == null || customerId.isBlank() ? 0 : Math.max(0, availablePoints);
+    int maxRedeemable = maxRedeemablePoints(safeAvailable, subtotalAfterVoucher);
+    int redeemedPoints =
+        resolveRedeemedPoints(
+            safeAvailable, subtotalAfterVoucher, requestedRedeemPoints, useLoyaltyPoints, consume);
+    BigDecimal pointsDiscount = BigDecimal.valueOf((long) redeemedPoints * LOYALTY_VND_PER_POINT);
+
+    // 4. Shipping fee calculation (freeship threshold still uses original subtotal)
     BigDecimal shippingFee = BigDecimal.ZERO;
     String shippingFreeReason = null;
     if (!pos && subtotal.compareTo(BigDecimal.ZERO) > 0) {
@@ -624,7 +825,7 @@ public class OrderService {
       }
     }
 
-    // 4. Discount breakdown list
+    // 5. Discount breakdown list
     var discountDetails = new ArrayList<Map<String, Object>>();
     if (comboDiscount.compareTo(BigDecimal.ZERO) > 0) {
       discountDetails.add(
@@ -642,6 +843,15 @@ public class OrderService {
               "kind", "VOUCHER",
               "amount", voucherDiscount));
     }
+    if (redeemedPoints > 0 && pointsDiscount.compareTo(BigDecimal.ZERO) > 0) {
+      discountDetails.add(
+          Map.of(
+              "code", "LOYALTY_POINTS",
+              "label", "Đổi " + redeemedPoints + " điểm thưởng",
+              "kind", "LOYALTY_POINTS",
+              "points", redeemedPoints,
+              "amount", pointsDiscount));
+    }
     if (freeShipVoucher && !pos && subtotal.compareTo(BigDecimal.ZERO) > 0 && subtotal.compareTo(FREE_SHIP_THRESHOLD) < 0) {
       discountDetails.add(
           Map.of(
@@ -651,8 +861,10 @@ public class OrderService {
               "amount", DEFAULT_SHIPPING_FEE));
     }
 
-    BigDecimal totalDiscount = comboDiscount.add(voucherDiscount);
+    BigDecimal totalDiscount = comboDiscount.add(voucherDiscount).add(pointsDiscount);
     BigDecimal total = subtotal.subtract(totalDiscount).add(shippingFee).max(BigDecimal.ZERO);
+    boolean vietQrAllowed =
+        total.compareTo(BigDecimal.ZERO) == 0 || total.compareTo(VIETQR_MIN_AMOUNT) >= 0;
 
     return new QuoteInternal(
         subtotal,
@@ -664,10 +876,15 @@ public class OrderService {
         voucherName,
         voucherType,
         promotionId,
+        safeAvailable,
+        maxRedeemable,
+        redeemedPoints,
+        pointsDiscount,
         totalDiscount,
         shippingFee,
         shippingFreeReason,
         total,
+        vietQrAllowed,
         discountDetails,
         variantSessionMap,
         voucherWarning);
@@ -769,6 +986,21 @@ public class OrderService {
           403,
           "RETURN_REQUIRES_APPROVAL",
           "Đơn đã giao hoàn tất cần Chủ shop hoặc Thu ngân quầy duyệt đổi trả trước khi kho nhận hoàn.");
+      if (o.get("MaQuyetToan") != null) {
+        var qtRows = db.rows("SELECT TrangThai FROM QuyetToanCOD WHERE MaQuyetToan=?", o.get("MaQuyetToan"));
+        if (!qtRows.isEmpty() && "DA_QUYET_TOAN".equals(Db.text(qtRows.getFirst(), "TrangThai"))) {
+          long isAdmin =
+              db.count(
+                  "SELECT COUNT(*) FROM NguoiDung_VaiTro nv JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro"
+                      + " WHERE nv.MaNguoiDung=? AND v.TenVaiTro='ROLE_SHOP_ADMIN'",
+                  actor);
+          Problem.require(
+              isAdmin > 0,
+              403,
+              "SETTLED_COD_RETURN_ADMIN_ONLY",
+              "Đơn COD này đã quyết toán tiền với thủ quỹ. Chỉ Chủ shop (Admin) được phép xác nhận hoàn trả để đối soát hoàn tiền.");
+        }
+      }
     }
     if (restock) {
       for (var line :
@@ -785,9 +1017,7 @@ public class OrderService {
     } else {
       for (var line :
           db.rows(
-              "SELECT c.MaBienThe,c.SoLuong,c.TenSanPhamLucDatHang,c.TenMauLucDatHang,c.KichCoLucDatHang,b.MaQuanLyHangHoa"
-                  + " FROM ChiTietDonHang c LEFT JOIN BienTheSanPham b ON b.MaBienThe=c.MaBienThe"
-                  + " WHERE c.MaDonHang=? ORDER BY c.MaBienThe",
+              "SELECT c.MaBienThe,c.SoLuong FROM ChiTietDonHang c WHERE c.MaDonHang=? ORDER BY c.MaBienThe",
               id)) {
         String variantId = Db.text(line, "MaBienThe");
         int qty = ((Number) line.get("SoLuong")).intValue();
@@ -798,33 +1028,32 @@ public class OrderService {
             id,
             actor,
             "Hàng hoàn lỗi - chuyển kho chờ thanh lý");
-        if (db.runtime() != null) {
-          String dmgId = "HL-" + id + "-" + variantId;
-          if (db.runtime().findById("damageditems", dmgId) == null) {
-            db.runtime()
-                .put(
-                    "damageditems",
-                    dmgId,
-                    com.yofaso.shop.common.RuntimeState.row(
-                        "id", dmgId,
-                        "orderId", id,
-                        "variantId", variantId,
-                        "sku", Db.text(line, "MaQuanLyHangHoa"),
-                        "productName", Db.text(line, "TenSanPhamLucDatHang"),
-                        "colorName", Db.text(line, "TenMauLucDatHang"),
-                        "size", Db.text(line, "KichCoLucDatHang"),
-                        "quantity", qty,
-                        "disposition", "CHO_XU_LY_LOI",
-                        "recordedBy", actor,
-                        "recordedAt", java.time.Instant.now().toString(),
-                        "note", "Hàng hoàn lỗi - chuyển kho chờ thanh lý"));
-          }
-        }
+        db.exec(
+            "INSERT IGNORE INTO KhoHangLoi(MaHangLoi,MaDonHang,MaBienThe,SoLuong,TrangThaiXuLy,GhiChu,MaNguoiGhiNhan)"
+                + " VALUES(?,?,?,?,'CHO_XU_LY_LOI','Hàng hoàn lỗi - chuyển kho chờ thanh lý',?)",
+            db.nextId("HL"),
+            id,
+            variantId,
+            Math.max(1, qty),
+            actor);
       }
     }
     db.exec("UPDATE DonHang SET TrangThaiDonHang=?,SoTienThuHo=0 WHERE MaDonHang=?", target, id);
-    if (returned && "HOAN_TAT".equals(state) && o.get("MaNguoiDung") != null) {
-      reverseOrderLoyalty(Db.text(o, "MaNguoiDung"), id);
+    int pointShortfall = 0;
+    if (o.get("MaNguoiDung") != null) {
+      String ownerId = Db.text(o, "MaNguoiDung");
+      if (returned && "HOAN_TAT".equals(state)) {
+        pointShortfall = settleCompletedOrderReturnLoyalty(ownerId, id);
+      } else {
+        refundRedeemedPoints(
+            ownerId,
+            id,
+            returned
+                ? "Hoàn điểm đổi do trả hàng đơn #" + id
+                : (actor == null
+                    ? "Hoàn điểm đổi do hết hạn thanh toán VietQR đơn #" + id
+                    : "Hoàn điểm đổi do hủy đơn #" + id));
+      }
     }
     if (o.get("MaKhuyenMai") != null)
       db.exec(
@@ -847,7 +1076,8 @@ public class OrderService {
       notifyRole(
           "ROLE_SHOP_ADMIN",
           "Đã nhận hàng hoàn đơn #" + id,
-          "Kho đã tiếp nhận kiện hàng hoàn của đơn #" + id + (restock ? " và hoàn lại tồn kho." : " (phân loại hàng lỗi)."),
+          "Kho đã tiếp nhận kiện hàng hoàn của đơn #" + id + (restock ? " và hoàn lại tồn kho." : " (phân loại hàng lỗi).")
+              + (pointShortfall > 0 ? " Lưu ý: khách đã tiêu trước " + pointShortfall + " điểm nhận từ đơn này." : ""),
           "DON_HANG",
           "/admin/dashboard?tab=operations&order=" + id);
     } else if (customer) {
@@ -864,10 +1094,14 @@ public class OrderService {
           "DON_HANG",
           "/admin/dashboard?tab=operations&order=" + id);
     }
-    return detail(id);
+    var out = detail(id);
+    if (pointShortfall > 0) {
+      out.put("pointShortfall", pointShortfall);
+    }
+    return out;
   }
 
-  /** Ghi nhận giao hàng thất bại, tăng số lần giao và tự động chuyển hoàn nếu đủ 3 lần hoặc khách từ chối. */
+  /** Ghi nhận giao hàng thất bại, tăng số lần giao và tự động chuyển hoàn nếu đủ 3 lần hoặc khách từ chối; hoàn điểm đổi nếu chuyển hoàn. */
   @Transactional
   public Map<String, Object> deliveryFailed(String id, String actor, String reason, String note) {
     var o = db.one("SELECT * FROM DonHang WHERE MaDonHang=? FOR UPDATE", id);
@@ -892,6 +1126,12 @@ public class OrderService {
         shouldReturn ? 0 : 1,
         fullNote,
         id);
+    if (shouldReturn && o.get("MaNguoiDung") != null) {
+      refundRedeemedPoints(
+          Db.text(o, "MaNguoiDung"),
+          id,
+          "Hoàn điểm đổi do giao hàng không thành công đơn #" + id);
+    }
     db.audit(actor, "ORDER_DELIVERY_FAILED", id);
     if (o.get("MaNguoiDung") != null) {
       notice(Db.text(o, "MaNguoiDung"), id, "Đơn giao chưa thành công: " + fullNote);
@@ -913,11 +1153,11 @@ public class OrderService {
     return detail(id);
   }
 
-  /** Hoàn tất giao hàng kèm khóa ảnh POD R2 private và ghi nhận phương thức khách thanh toán thực tế tại cửa. */
+  /** Hoàn tất giao hàng kèm khóa ảnh POD R2 private và ghi nhận COD_VIETQR_KHI_NHAN trực tiếp vào DonHang.PhuongThucThanhToan. */
   @Transactional
   public Map<String, Object> deliverOrder(
       String id, String actor, String podKey, String collectedMethod, String transferRef) {
-    var result = transition(id, actor, "deliver", null);
+    transition(id, actor, "deliver", null);
     if (podKey != null && !podKey.isBlank()) {
       db.exec("UPDATE DonHang SET AnhBangChungGiaoHang=? WHERE MaDonHang=?", podKey, id);
     }
@@ -925,23 +1165,11 @@ public class OrderService {
         && Set.of("VIETQR", "VIETQR_SHOP", "VIETQR_SHOP_TAI_CUA")
             .contains(collectedMethod.trim().toUpperCase(Locale.ROOT))) {
       String cleanRef = transferRef == null ? "" : transferRef.trim();
-      if (!cleanRef.isBlank()) {
-        db.exec(
-            "UPDATE DonHang SET MaGiaoDichNgoai=COALESCE(MaGiaoDichNgoai, ?) WHERE MaDonHang=?",
-            cleanRef,
-            id);
-      }
-      if (db.runtime() != null) {
-        db.runtime()
-            .put(
-                "doorvietqr",
-                id,
-                com.yofaso.shop.common.RuntimeState.row(
-                    "orderId", id,
-                    "shipperId", actor,
-                    "transferRef", cleanRef,
-                    "recordedAt", java.time.Instant.now().toString()));
-      }
+      db.exec(
+          "UPDATE DonHang SET PhuongThucThanhToan='COD_VIETQR_KHI_NHAN',"
+              + " MaGiaoDichNgoai=COALESCE(MaGiaoDichNgoai, ?) WHERE MaDonHang=?",
+          cleanRef.isBlank() ? null : cleanRef,
+          id);
     }
     return detail(id);
   }
@@ -1055,7 +1283,7 @@ public class OrderService {
       String msg = switch (action) {
         case "pack" -> "Đơn hàng #" + id + " đã được xác nhận và đang được kho đóng gói.";
         case "assign", "pickup" -> "Đơn hàng #" + id + " đã bàn giao cho shipper và đang trên đường giao đến bạn.";
-        case "deliver" -> "Đơn hàng #" + id + " đã giao thành công. Hãy đánh giá sản phẩm để tích điểm nhé!";
+        case "deliver" -> "Đơn hàng #" + id + " đã giao thành công. Điểm tích lũy đã được cộng vào tài khoản của bạn!";
         case "unassign" -> "Đơn hàng #" + id + " đang được kho điều phối lại nhân viên giao hàng.";
         case "failed" -> "Đơn hàng #" + id + " tạm hoàn về kho chờ điều phối giao lại.";
         default -> "Đơn hàng #" + id + " đã cập nhật trạng thái.";
@@ -1065,7 +1293,7 @@ public class OrderService {
     return detail(id);
   }
 
-  /** Chủ shop mở lại đơn bấm nhầm Hoàn tất về Đang giao hàng (chỉ khi chưa quyết toán COD và khách chưa đánh giá). */
+  /** Chủ shop mở lại đơn bấm nhầm Hoàn tất về Đang giao hàng (kiểm tra nguyên tử MaQuyetToan IS NULL trên hàng khóa FOR UPDATE). */
   @Transactional
   public Map<String, Object> reopenDeliveredOrder(String id, String adminActor, String reason) {
     var o = db.one("SELECT * FROM DonHang WHERE MaDonHang=? FOR UPDATE", id);
@@ -1075,26 +1303,25 @@ public class OrderService {
         "SELECT COUNT(*) FROM DanhGiaSanPham dg JOIN ChiTietDonHang c ON c.MaChiTietDonHang=dg.MaChiTietDonHang WHERE c.MaDonHang=?",
         id);
     Problem.require(reviews == 0, 409, "ORDER_HAS_REVIEWS", "Khách hàng đã đánh giá đơn này, không thể mở lại.");
-    if (db.runtime() != null) {
-      boolean settled = db.runtime().find("codsettlements", s -> {
-        String st = Db.text(s, "status");
-        if (!Set.of("CHO_THU_NGAN_XAC_NHAN", "DA_QUYET_TOAN").contains(st)) return false;
-        Object ids = s.get("orderIds");
-        return ids instanceof List<?> list && list.stream().anyMatch(x -> id.equals(String.valueOf(x)));
-      }).size() > 0;
-      Problem.require(!settled, 409, "ORDER_ALREADY_SETTLED", "Đơn đã nằm trong phiếu quyết toán COD, không thể mở lại.");
-      db.runtime().remove("doorvietqr", id);
-    }
-    boolean isCod = "COD_TIEN_MAT_KHI_NHAN".equals(o.get("PhuongThucThanhToan"));
+    Problem.require(
+        o.get("MaQuyetToan") == null,
+        409,
+        "ORDER_ALREADY_SETTLED",
+        "Đơn đã nằm trong phiếu quyết toán COD, không thể mở lại.");
+    String pm = Db.text(o, "PhuongThucThanhToan");
+    boolean isDoorQr = "COD_VIETQR_KHI_NHAN".equals(pm);
+    boolean isCod = "COD_TIEN_MAT_KHI_NHAN".equals(pm) || isDoorQr;
     String cleanReason = (reason == null || reason.isBlank()) ? "Mở lại do báo nhầm hoàn tất" : reason.trim();
     db.exec(
         "UPDATE DonHang SET TrangThaiDonHang='DANG_GIAO_HANG', "
+            + "PhuongThucThanhToan=CASE WHEN ? THEN 'COD_TIEN_MAT_KHI_NHAN' ELSE PhuongThucThanhToan END, "
             + "TrangThaiThanhToan=CASE WHEN ? THEN 'CHUA_THANH_TOAN' ELSE TrangThaiThanhToan END, "
             + "ThoiGianThanhToan=CASE WHEN ? THEN NULL ELSE ThoiGianThanhToan END, "
             + "AnhBangChungGiaoHang=NULL, GhiChuDonHang=? WHERE MaDonHang=?",
-        isCod, isCod, cleanReason.length() > 255 ? cleanReason.substring(0, 255) : cleanReason, id);
+        isDoorQr, isCod, isCod, cleanReason.length() > 255 ? cleanReason.substring(0, 255) : cleanReason, id);
     db.exec("UPDATE NguoiDung_KhuyenMai SET TrangThai='CHUA_DUNG' WHERE MaDonHangDaDung=?", id);
     if (o.get("MaNguoiDung") != null) {
+      // Mở lại về Đang giao hàng: CHỈ thu hồi điểm đã cộng (CONG_MUA_HANG), KHÔNG hoàn điểm đã đổi giảm giá!
       reverseOrderLoyalty(Db.text(o, "MaNguoiDung"), id);
       notice(Db.text(o, "MaNguoiDung"), id, "Đơn hàng #" + id + " đã được cập nhật lại trạng thái đang giao hàng (" + cleanReason + ").");
     }
@@ -1139,16 +1366,93 @@ public class OrderService {
   }
 
   /** Quy đổi 1 điểm tích lũy cho mỗi 10.000đ tiền hàng thực trả (không tính phí ship). */
-  static int loyaltyPointsForAmount(BigDecimal netPaid) {
+  public static int loyaltyPointsForAmount(BigDecimal netPaid) {
     if (netPaid == null || netPaid.compareTo(BigDecimal.valueOf(10_000)) < 0) return 0;
     return netPaid.divideToIntegralValue(BigDecimal.valueOf(10_000)).intValue();
   }
 
+  /** Số điểm tối đa hợp lệ để đổi giảm giá: bội số 10 điểm = 1.000đ, trần 500 điểm = 50.000đ, không vượt tiền hàng sau voucher. */
+  public static int maxRedeemablePoints(int availablePoints, BigDecimal goodsAfterVoucher) {
+    if (availablePoints < LOYALTY_POINT_STEP
+        || goodsAfterVoucher == null
+        || goodsAfterVoucher.compareTo(BigDecimal.valueOf((long) LOYALTY_POINT_STEP * LOYALTY_VND_PER_POINT)) < 0) {
+      return 0;
+    }
+    int maxByGoods = goodsAfterVoucher.divideToIntegralValue(BigDecimal.valueOf(LOYALTY_VND_PER_POINT)).intValue();
+    int cap = Math.min(Math.min(availablePoints, LOYALTY_MAX_REDEEM_POINTS), maxByGoods);
+    return (cap / LOYALTY_POINT_STEP) * LOYALTY_POINT_STEP;
+  }
+
+  /** Chuẩn hóa số điểm áp dụng (strict=true chặn sai bội số 10 hoặc vượt số dư khi tạo đơn; strict=false làm tròn xuống khi báo giá). */
+  public static int resolveRedeemedPoints(
+      int availablePoints,
+      BigDecimal goodsAfterVoucher,
+      Integer requestedPoints,
+      boolean useLoyaltyPoints,
+      boolean strict) {
+    int maxPts = maxRedeemablePoints(availablePoints, goodsAfterVoucher);
+    if (requestedPoints != null) {
+      int req = requestedPoints;
+      if (req <= 0) return 0;
+      if (strict) {
+        Problem.require(
+            req % LOYALTY_POINT_STEP == 0,
+            422,
+            "LOYALTY_POINTS_STEP_INVALID",
+            "Điểm thưởng đổi giảm giá phải là bội số của 10 điểm (10 điểm = 1.000đ).");
+        Problem.require(
+            req <= LOYALTY_MAX_REDEEM_POINTS,
+            422,
+            "LOYALTY_POINTS_EXCEED_LIMIT",
+            "Mỗi đơn hàng chỉ được đổi tối đa 500 điểm (50.000đ).");
+        Problem.require(
+            req <= availablePoints,
+            409,
+            "LOYALTY_POINTS_INSUFFICIENT",
+            "Số dư điểm tích lũy hiện tại (" + availablePoints + " điểm) không đủ để đổi " + req + " điểm.");
+        Problem.require(
+            req <= maxPts,
+            422,
+            "LOYALTY_POINTS_EXCEED_ORDER",
+            "Số điểm đổi vượt quá giá trị hàng hóa còn lại của đơn hàng (tối đa " + maxPts + " điểm).");
+        return req;
+      }
+      int clamped = Math.min(req, maxPts);
+      return (clamped / LOYALTY_POINT_STEP) * LOYALTY_POINT_STEP;
+    }
+    return useLoyaltyPoints ? maxPts : 0;
+  }
+
+  /** Tính tổng điểm xét hạng trọn đời từ toàn bộ đơn HOAN_TAT (tách khỏi số dư ví tiêu điểm để không kẹt hạng). */
+  public static int computeTierPoints(Db db, String userId, int fallbackWalletPoints) {
+    if (userId == null || userId.isBlank()) return Math.max(0, fallbackWalletPoints);
+    var rows =
+        db.rows(
+            "SELECT COALESCE(SUM(FLOOR(GREATEST(0, COALESCE(ci.subtotal, 0) - d.TienGiamGia) / 10000)), 0) AS pts"
+                + " FROM DonHang d"
+                + " LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal"
+                + "   FROM ChiTietDonHang GROUP BY MaDonHang) ci ON ci.MaDonHang=d.MaDonHang"
+                + " WHERE d.MaNguoiDung=? AND d.TrangThaiDonHang='HOAN_TAT'",
+            userId);
+    int orderPts =
+        rows.isEmpty() || rows.getFirst().get("pts") == null
+            ? 0
+            : ((Number) rows.getFirst().get("pts")).intValue();
+    return Math.max(orderPts, Math.max(0, fallbackWalletPoints));
+  }
+
   /** Xét nâng hạng theo thang Đồng (<100), Bạc (100..299), Vàng (300..499), Kim cương (>=500); giữ nguyên nếu đang có hạng đặc cách cao hơn. */
-  static String tierForPoints(int points, String currentTier) {
+  public static String tierForPoints(int points, String currentTier) {
     String earnedTier =
         points >= 500 ? "KIM_CUONG" : points >= 300 ? "VANG" : points >= 100 ? "BAC" : "DONG";
     return tierRank(currentTier) > tierRank(earnedTier) ? currentTier.trim().toUpperCase(Locale.ROOT) : earnedTier;
+  }
+
+  /** Chọn hạng cao hơn giữa hai hạng khi hợp nhất hồ sơ vãng lai vào tài khoản OAuth. */
+  public static String higherTier(String a, String b) {
+    return tierRank(a) >= tierRank(b)
+        ? (a == null || a.isBlank() ? "DONG" : a.trim().toUpperCase(Locale.ROOT))
+        : (b == null || b.isBlank() ? "DONG" : b.trim().toUpperCase(Locale.ROOT));
   }
 
   private static int tierRank(String tier) {
@@ -1171,8 +1475,64 @@ public class OrderService {
     return loyaltyPointsForAmount(Db.money(row, "netPaid"));
   }
 
+  private void recordLoyaltyLedger(
+      String userId, String orderId, String type, int delta, int balanceAfter, String note) {
+    String safeNote = note != null && note.length() > 255 ? note.substring(0, 255) : note;
+    db.exec(
+        "INSERT INTO LichSuDiemThuong(MaGiaoDichDiem,MaNguoiDung,MaDonHang,LoaiGiaoDich,SoDiemThayDoi,SoDuSau,GhiChu)"
+            + " VALUES(?,?,?,?,?,?,?)",
+        db.nextId("GD"),
+        userId,
+        orderId,
+        type,
+        delta,
+        Math.max(0, balanceAfter),
+        safeNote);
+  }
+
+  /** Số điểm đã đổi cho đơn hàng nhưng chưa được hoàn lại (tính cân đối từ sổ cái LichSuDiemThuong -> idempotent). */
+  private int unrefundedRedeemedPoints(String orderId) {
+    var rows =
+        db.rows(
+            "SELECT COALESCE(SUM(SoDiemThayDoi), 0) AS net FROM LichSuDiemThuong"
+                + " WHERE MaDonHang=? AND LoaiGiaoDich IN ('DOI_GIAM_GIA','HOAN_DOI_DIEM')",
+            orderId);
+    int net = rows.isEmpty() || rows.getFirst().get("net") == null
+        ? 0
+        : ((Number) rows.getFirst().get("net")).intValue();
+    return Math.max(0, -net);
+  }
+
+  /** Số điểm đã cộng cho đơn hàng nhưng chưa bị thu hồi (kiểm tra giao dịch gần nhất giữa CONG_MUA_HANG & THU_HOI_CONG_DIEM). */
+  private int unreversedEarnedPoints(String orderId) {
+    var rows =
+        db.rows(
+            "SELECT LoaiGiaoDich, SoDiemThayDoi FROM LichSuDiemThuong"
+                + " WHERE MaDonHang=? AND LoaiGiaoDich IN ('CONG_MUA_HANG','THU_HOI_CONG_DIEM')"
+                + " ORDER BY NgayTao DESC, MaGiaoDichDiem DESC LIMIT 1",
+            orderId);
+    if (rows.isEmpty()) {
+      return earnedPointsOfOrder(orderId);
+    }
+    var latest = rows.getFirst();
+    if ("CONG_MUA_HANG".equals(Db.text(latest, "LoaiGiaoDich"))) {
+      return Math.max(0, ((Number) latest.getOrDefault("SoDiemThayDoi", 0)).intValue());
+    }
+    return 0;
+  }
+
   private void awardOrderLoyalty(String userId, String orderId) {
     if (userId == null || userId.isBlank()) return;
+    // Chống cộng trùng nếu giao dịch gần nhất của đơn đã là CONG_MUA_HANG
+    var existingAward =
+        db.rows(
+            "SELECT LoaiGiaoDich FROM LichSuDiemThuong"
+                + " WHERE MaDonHang=? AND LoaiGiaoDich IN ('CONG_MUA_HANG','THU_HOI_CONG_DIEM')"
+                + " ORDER BY NgayTao DESC, MaGiaoDichDiem DESC LIMIT 1",
+            orderId);
+    if (!existingAward.isEmpty() && "CONG_MUA_HANG".equals(Db.text(existingAward.getFirst(), "LoaiGiaoDich"))) {
+      return;
+    }
     int earned = earnedPointsOfOrder(orderId);
     var user =
         db.one(
@@ -1180,8 +1540,9 @@ public class OrderService {
             userId);
     int currentPoints = ((Number) user.getOrDefault("DiemTichLuy", 0)).intValue();
     int nextPoints = Math.max(0, currentPoints + earned);
+    int tierPts = computeTierPoints(db, userId, nextPoints);
     String currentTier = Db.text(user, "HangThanhVien");
-    String nextTier = tierForPoints(nextPoints, currentTier);
+    String nextTier = tierForPoints(tierPts, currentTier);
     if (nextPoints != currentPoints || !nextTier.equals(currentTier)) {
       db.exec(
           "UPDATE NguoiDung SET DiemTichLuy=?, HangThanhVien=? WHERE MaNguoiDung=?",
@@ -1189,21 +1550,97 @@ public class OrderService {
           nextTier,
           userId);
     }
+    if (earned > 0) {
+      recordLoyaltyLedger(
+          userId,
+          orderId,
+          "CONG_MUA_HANG",
+          earned,
+          nextPoints,
+          "Tích +" + earned + " điểm khi hoàn tất đơn #" + orderId);
+    }
   }
 
-  private void reverseOrderLoyalty(String userId, String orderId) {
+  /** Hoàn lại điểm đã đổi cho đơn bị hủy / hết hạn VietQR / giao thất bại chuyển hoàn (idempotent 100%). */
+  private void refundRedeemedPoints(String userId, String orderId, String note) {
     if (userId == null || userId.isBlank()) return;
-    int earned = earnedPointsOfOrder(orderId);
-    if (earned <= 0) return;
+    int refund = unrefundedRedeemedPoints(orderId);
+    if (refund <= 0) return;
     var user =
         db.one(
             "SELECT DiemTichLuy FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",
             userId);
     int currentPoints = ((Number) user.getOrDefault("DiemTichLuy", 0)).intValue();
-    int nextPoints = Math.max(0, currentPoints - earned);
+    int nextPoints = currentPoints + refund;
+    db.exec("UPDATE NguoiDung SET DiemTichLuy=? WHERE MaNguoiDung=?", nextPoints, userId);
+    recordLoyaltyLedger(userId, orderId, "HOAN_DOI_DIEM", refund, nextPoints, note);
+  }
+
+  /** Thu hồi CHỈ phần điểm đã cộng (dùng khi Admin mở lại đơn giao nhầm — KHÔNG hoàn điểm đã đổi). */
+  private void reverseOrderLoyalty(String userId, String orderId) {
+    if (userId == null || userId.isBlank()) return;
+    int toRevoke = unreversedEarnedPoints(orderId);
+    if (toRevoke <= 0) return;
+    var user =
+        db.one(
+            "SELECT DiemTichLuy FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",
+            userId);
+    int currentPoints = ((Number) user.getOrDefault("DiemTichLuy", 0)).intValue();
+    int actualRevoked = Math.min(currentPoints, toRevoke);
+    int nextPoints = currentPoints - actualRevoked;
     if (nextPoints != currentPoints) {
       db.exec("UPDATE NguoiDung SET DiemTichLuy=? WHERE MaNguoiDung=?", nextPoints, userId);
     }
+    int shortfall = toRevoke - actualRevoked;
+    recordLoyaltyLedger(
+        userId,
+        orderId,
+        "THU_HOI_CONG_DIEM",
+        -actualRevoked,
+        nextPoints,
+        shortfall > 0
+            ? "Thu hồi " + actualRevoked + "/" + toRevoke + " điểm do mở lại đơn #" + orderId + " (thiếu " + shortfall + " điểm đã tiêu)"
+            : "Thu hồi -" + actualRevoked + " điểm do mở lại đơn #" + orderId);
+  }
+
+  /** Trả hàng từ HOAN_TAT: trong 1 khóa FOR UPDATE duy nhất, hoàn điểm đã đổi + thu hồi điểm đã cộng, trả về pointShortfall nếu có. */
+  private int settleCompletedOrderReturnLoyalty(String userId, String orderId) {
+    if (userId == null || userId.isBlank()) return 0;
+    int refundPts = unrefundedRedeemedPoints(orderId);
+    int revokePts = unreversedEarnedPoints(orderId);
+    if (refundPts <= 0 && revokePts <= 0) return 0;
+    var user =
+        db.one(
+            "SELECT DiemTichLuy FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",
+            userId);
+    int bal = ((Number) user.getOrDefault("DiemTichLuy", 0)).intValue();
+    if (refundPts > 0) {
+      bal += refundPts;
+      recordLoyaltyLedger(
+          userId,
+          orderId,
+          "HOAN_DOI_DIEM",
+          refundPts,
+          bal,
+          "Hoàn +" + refundPts + " điểm đã đổi do trả hàng đơn #" + orderId);
+    }
+    int shortfall = 0;
+    if (revokePts > 0) {
+      int actualRevoked = Math.min(bal, revokePts);
+      shortfall = revokePts - actualRevoked;
+      bal -= actualRevoked;
+      recordLoyaltyLedger(
+          userId,
+          orderId,
+          "THU_HOI_CONG_DIEM",
+          -actualRevoked,
+          bal,
+          shortfall > 0
+              ? "Thu hồi " + actualRevoked + "/" + revokePts + " điểm do trả hàng đơn #" + orderId + " (thiếu " + shortfall + " điểm đã tiêu)"
+              : "Thu hồi -" + actualRevoked + " điểm do trả hàng đơn #" + orderId);
+    }
+    db.exec("UPDATE NguoiDung SET DiemTichLuy=? WHERE MaNguoiDung=?", bal, userId);
+    return shortfall;
   }
 
   @Transactional

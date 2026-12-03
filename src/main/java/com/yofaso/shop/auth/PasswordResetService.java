@@ -3,6 +3,7 @@ package com.yofaso.shop.auth;
 import com.yofaso.shop.common.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
+import java.time.Duration;
 import java.util.*;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -37,24 +38,24 @@ public class PasswordResetService {
     mail.requireConfigured();
     String email=email(input), key=digest(email), id=UUID.randomUUID().toString().replace("-","");
     long now=System.currentTimeMillis();
-    var state=db.runtime();
-    var cooldown=state.find("resetcooldown",r -> key.equals(r.get("key")));
-    Problem.require(cooldown.isEmpty() || now-((Number)cooldown.getFirst().get("at")).longValue()>=60000,
+    var store=db.ephemeral();
+    var cooldown=store.get("resetcooldown",key);
+    Problem.require(cooldown==null || now-((Number)cooldown.get("at")).longValue()>=60000,
       429,"OTP_COOLDOWN","Chờ 60 giây trước khi yêu cầu mã mới.");
-    state.put("resetcooldown",key,Map.of("key",key,"at",now));
-    for(var old:state.find("passwordreset",r -> key.equals(r.get("emailHash")) || ((Number)r.get("expires")).longValue()<now))
-      state.remove("passwordreset",old.get("requestId").toString());
-    var users=db.rows("SELECT MaNguoiDung,MatKhau,Email,TrangThaiHoatDong FROM NguoiDung WHERE LOWER(TRIM(Email))=?",email);
+    store.put("resetcooldown",key,Map.of("key",key,"at",now),Duration.ofSeconds(60));
+    var users=db.rows("SELECT MaNguoiDung,MatKhau,Email,TrangThaiHoatDong,PhienBanXacThuc FROM NguoiDung WHERE LOWER(TRIM(Email))=?",email);
     if(users.size()==1 && "HOAT_DONG".equals(users.getFirst().get("TrangThaiHoatDong"))) {
       var user=users.getFirst();
       String owner=Db.text(user,"MaNguoiDung");
+      long authVer=user.get("PhienBanXacThuc") instanceof Number n ? n.longValue() : db.authVersion(owner);
       String otp=String.format(Locale.ROOT,"%06d",new SecureRandom().nextInt(1000000));
-      state.put("passwordreset",id,RuntimeState.row("requestId",id,"emailHash",key,"owner",owner,
+      store.putResetToken(key,id,Db.row("requestId",id,"emailHash",key,"owner",owner,
         "hash",digest(id+":"+otp),"expires",now+minutes*60000L,"attempts",0,
-        "credentialStamp",Idempotency.hash(Db.text(user,"MatKhau")),"authVersion",state.version(owner)));
+        "credentialStamp",Idempotency.hash(Db.text(user,"MatKhau")),"authVersion",authVer),
+        Duration.ofMinutes(minutes));
       try { mail.send(email,otp,minutes); }
       catch(RuntimeException e) {
-        state.remove("passwordreset",id);
+        store.remove("passwordreset",id);
         org.slf4j.LoggerFactory.getLogger(getClass()).warn("password_reset_delivery_failed requestId={}",id);
       }
     }
@@ -64,27 +65,28 @@ public class PasswordResetService {
   @Transactional
   public synchronized Map<String,Object> reset(PasswordResetController.Reset b) {
     AuthService.validatePassword(b.newPassword());
-    var state=db.runtime();
-    var records=state.find("passwordreset",r -> b.requestId().equals(r.get("requestId")));
-    Problem.require(!records.isEmpty(),400,"OTP_INVALID","Mã không hợp lệ hoặc đã hết hạn.");
-    var row=records.getFirst();
+    var store=db.ephemeral();
+    var row=store.get("passwordreset",b.requestId());
+    Problem.require(row!=null,400,"OTP_INVALID","Mã không hợp lệ hoặc đã hết hạn.");
     int attempts=((Number)row.get("attempts")).intValue()+1;
-    boolean valid=((Number)row.get("expires")).longValue()>System.currentTimeMillis() && attempts<=5
+    long expires=((Number)row.get("expires")).longValue();
+    boolean valid=expires>System.currentTimeMillis() && attempts<=5
       && Objects.equals(row.get("emailHash"),digest(email(b.email())))
       && MessageDigest.isEqual(Db.text(row,"hash").getBytes(StandardCharsets.US_ASCII),digest(b.requestId()+":"+b.otp()).getBytes(StandardCharsets.US_ASCII));
     if(!valid) {
-      if(attempts>=5 || ((Number)row.get("expires")).longValue()<=System.currentTimeMillis()) state.remove("passwordreset",b.requestId());
-      else state.patch("passwordreset",b.requestId(),"attempts",attempts);
+      if(attempts>=5 || expires<=System.currentTimeMillis()) store.remove("passwordreset",b.requestId());
+      else store.patch("passwordreset",b.requestId(),Duration.ofMillis(Math.max(1000L,expires-System.currentTimeMillis())),"attempts",attempts);
       throw new Problem(400,"OTP_INVALID","Mã không hợp lệ hoặc đã hết hạn.");
     }
     String owner=Db.text(row,"owner");
-    var user=db.one("SELECT MatKhau,Email,TrangThaiHoatDong FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",owner);
+    var user=db.one("SELECT MatKhau,Email,TrangThaiHoatDong,PhienBanXacThuc FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",owner);
+    long currentVersion=user.get("PhienBanXacThuc") instanceof Number n ? n.longValue() : db.authVersion(owner);
     Problem.require("HOAT_DONG".equals(user.get("TrangThaiHoatDong")) && Objects.equals(row.get("emailHash"),digest(email(Db.text(user,"Email"))))
       && Objects.equals(row.get("credentialStamp"),Idempotency.hash(Db.text(user,"MatKhau")))
-      && ((Number)row.get("authVersion")).longValue()==state.version(owner),400,"OTP_INVALID","Thông tin xác thực đã thay đổi; yêu cầu mã mới.");
-    state.remove("passwordreset",b.requestId());
+      && ((Number)row.get("authVersion")).longValue()==currentVersion,400,"OTP_INVALID","Thông tin xác thực đã thay đổi; yêu cầu mã mới.");
+    store.remove("passwordreset",b.requestId());
     db.exec("UPDATE NguoiDung SET MatKhau=? WHERE MaNguoiDung=?",passwords.encode(b.newPassword()),owner);
-    state.bump(owner);
+    db.bumpAuthVersion(owner);
     return Map.of("loginAgain",true,"message","Đã đổi mật khẩu. Hãy đăng nhập lại.");
   }
 }

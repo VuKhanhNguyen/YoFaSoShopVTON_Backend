@@ -28,10 +28,16 @@ public class Bootstrap implements CommandLineRunner {
     this.phone = phone;
   }
 
-  /** Bỏ qua khi không cấu hình; không nâng tài khoản đã tồn tại lên admin. */
+  /** Bỏ qua admin bootstrap khi không cấu hình; luôn bảo đảm tồn tại vai trò khách vãng lai VT006. */
   @Override
   @Transactional
   public void run(String... args) {
+    db.exec(
+        "INSERT IGNORE INTO VaiTro(MaVaiTro,TenVaiTro,TenHienThi,MoTa) VALUES(?,?,?,?)",
+        "VT006",
+        "ROLE_WALK_IN_CUSTOMER",
+        "Khách vãng lai",
+        "Khách mua trực tiếp tại quầy được lưu họ tên và SĐT để tích và đổi điểm thưởng");
     if (username.isBlank()) return;
     Problem.require(
         username.matches("[A-Za-z][A-Za-z0-9]{3,15}")

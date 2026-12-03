@@ -61,7 +61,7 @@ public class CatalogService {
     Problem.require(q.length()<=100 && category.length()<=20 && size.length()<=10 && color.length()<=100 && material.length()<=100
         && min.signum()>=0 && max.compareTo(min)>=0,400,"FILTER_INVALID","Bộ lọc hoặc khoảng giá không hợp lệ.");
     Problem.require(fit.isEmpty() || Set.of("OM_SAT","SUONG_VUA","RONG_OVERSIZE").contains(fit),400,"FILTER_INVALID","Kiểu dáng không hợp lệ.");
-    Problem.require(pattern.isEmpty() || Set.of("VAI_TRON","HOA_VAN_NHO","HOA_TO_BAN","KE_SOC_TAM","KE_CARO","IN_HINH").contains(pattern),400,"FILTER_INVALID","Họa tiết không hợp lệ.");
+    Problem.require(pattern.isEmpty() || Set.of("VAI_TRON","HOA_TIET_NHO","HOA_TIET_LON","KE_SOC","KE_CARO","IN_HINH").contains(pattern),400,"FILTER_INVALID","Họa tiết không hợp lệ.");
     Problem.require(status.isEmpty() || Set.of("BAN_NHAP","DANG_XU_LY_AI","DANG_KINH_DOANH","TAM_NGUNG","NGUNG_KINH_DOANH").contains(status),400,"FILTER_INVALID","Trạng thái không hợp lệ.");
     Problem.require(vtonCategory == null || vtonCategory.isEmpty() || Set.of("upper_body","lower_body","dress").contains(vtonCategory),400,"FILTER_INVALID","Phân loại VTON không hợp lệ.");
     Problem.require(gender == null || gender.isEmpty() || Set.of("NAM","NU").contains(gender),400,"FILTER_INVALID","Giới tính không hợp lệ.");

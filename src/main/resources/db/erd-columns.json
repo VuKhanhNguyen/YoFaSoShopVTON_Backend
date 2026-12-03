@@ -19,6 +19,8 @@
     "NgaySinh",
     "GioiTinh",
     "TrangThaiHoatDong",
+    "PhienBanXacThuc",
+    "CauHinhThongBao",
     "NgayTao",
     "NgayCapNhat"
   ],
@@ -89,6 +91,7 @@
     "MaPhienThuDo",
     "MaNguoiDung",
     "MaBienThe",
+    "MaPhienGoc",
     "LoaiKhungAnhNguoi",
     "DuongDanAnhNguoiDung",
     "DuongDanAnhKetQuaVTON",
@@ -146,6 +149,7 @@
     "MaNguoiDung",
     "KenhBanHang",
     "MaThuNgan",
+    "MaCaLamViec",
     "MaNguoiGiaoHang",
     "MaDiaChiGiaoHang",
     "TenNguoiNhan",
@@ -163,6 +167,7 @@
     "GhiChuDonHang",
     "AnhBangChungGiaoHang",
     "MaKhuyenMai",
+    "MaQuyetToan",
     "NgayTao",
     "NgayCapNhat"
   ],
@@ -262,5 +267,70 @@
     "TrangThaiHoatDong",
     "NgayTao",
     "NgayCapNhat"
+  ],
+  "QuyetToanCOD": [
+    "MaQuyetToan",
+    "MaNhanVienGiaoVan",
+    "MaCaLamViec",
+    "TongTienNop",
+    "DanhSachDonHang",
+    "PhuongThucNop",
+    "MaGiaoDichChuyenKhoan",
+    "GhiChu",
+    "TrangThai",
+    "MaNguoiXuLy",
+    "LyDoTuChoi",
+    "ThoiGianXuLy",
+    "ThoiGianTao"
+  ],
+  "LichSuDiemThuong": [
+    "MaGiaoDichDiem",
+    "MaNguoiDung",
+    "MaDonHang",
+    "LoaiGiaoDich",
+    "SoDiemThayDoi",
+    "SoDuSau",
+    "GhiChu",
+    "NgayTao"
+  ],
+  "KhoHangLoi": [
+    "MaHangLoi",
+    "MaDonHang",
+    "MaBienThe",
+    "SoLuong",
+    "TrangThaiXuLy",
+    "SoTienThuHoi",
+    "GhiChu",
+    "MaNguoiGhiNhan",
+    "MaNguoiXuLy",
+    "ThoiGianGhiNhan",
+    "ThoiGianXuLy"
+  ],
+  "PhieuKiemKeKho": [
+    "MaPhieuKiemKe",
+    "LyDoKiemKe",
+    "ChiTietKiemKe",
+    "TrangThai",
+    "MaNguoiLap",
+    "MaNguoiDuyet",
+    "ThoiGianTao",
+    "ThoiGianDuyet"
+  ],
+  "TacVuAI": [
+    "MaTacVu",
+    "MaNguoiDung",
+    "LoaiTacVu",
+    "MaTaiNguyen",
+    "DuLieuDauVao",
+    "MaJobAI",
+    "TrangThai",
+    "KetQua",
+    "LoiCuoi",
+    "CoTheThuLai",
+    "MoPhong",
+    "LanThuLaiAnh",
+    "SoLanThu",
+    "ThoiGianThuLaiTiep",
+    "ThoiGianTao"
   ]
 }

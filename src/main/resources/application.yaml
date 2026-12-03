@@ -25,6 +25,12 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: none
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:127.0.0.1}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 3000ms
   sql:
     init:
       mode: never
@@ -40,11 +46,17 @@ spring:
 server:
   port: ${SERVER_PORT:8080}
 management:
+  health:
+    redis:
+      enabled: ${APP_REDIS_ENABLED:false}
   endpoints:
     web:
       exposure:
         include: health
 app:
+  redis:
+    enabled: ${APP_REDIS_ENABLED:false}
+    prefix: ${APP_REDIS_PREFIX:yofaso:}
   mail:
     enabled: ${MAIL_ENABLED:false}
     from: ${MAIL_FROM:${MAIL_USERNAME:}}
@@ -55,7 +67,6 @@ app:
   rate-limit: ${RATE_LIMIT_PER_MINUTE:120}
   cors:
     origins: ${CORS_ORIGINS:}
-  runtime-root: ${BACKEND_RUNTIME_ROOT:./data/runtime}
   storage-root: ${STORAGE_LOCAL_ROOT:./data/storage}
   catalog:
     public-base-url: ${R2_PUBLIC_BASE_URL:}

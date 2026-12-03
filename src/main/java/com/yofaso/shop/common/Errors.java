@@ -83,6 +83,7 @@ public class Errors {
       status = p.status;
       code = p.code;
       message = p.getMessage();
+      details = p.details;
     } else if (e instanceof MethodArgumentNotValidException v) {
       status = 422;
       code = "REQUEST_INVALID";

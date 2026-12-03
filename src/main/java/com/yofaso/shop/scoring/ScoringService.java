@@ -96,7 +96,7 @@ public class ScoringService {
     var penalties = new ArrayList<String>();
     if (prop.equals("PROP_09") || prop.equals("PROP_10")) penalties.add("PEN_03");
     if (prop.equals("PROP_11") || prop.equals("PROP_12")) penalties.add("PEN_07");
-    if (pa.equals("HOA_TO_BAN") && pb.equals("HOA_TO_BAN")) penalties.add("PEN_06");
+    if (pa.equals("HOA_TIET_LON") && pb.equals("HOA_TIET_LON")) penalties.add("PEN_06");
     List<float[]> hsv = colors.stream().map(ScoringService::hsv).toList();
     boolean neon =
         colors.stream()
@@ -357,8 +357,8 @@ public class ScoringService {
   /** Mapping các pattern ERD có đủ dữ liệu; không đoán Jacquard/gân khi chưa có field. */
   private String pattern(String a, String b) {
     if (a.equals("VAI_TRON") && b.equals("VAI_TRON")) return "PAT_04";
-    if (a.equals("HOA_TO_BAN") && b.equals("HOA_TO_BAN")) return "PAT_08";
-    if (a.equals("KE_SOC_TAM") && b.equals("KE_SOC_TAM")) return "PAT_06";
+    if (a.equals("HOA_TIET_LON") && b.equals("HOA_TIET_LON")) return "PAT_08";
+    if (a.equals("KE_SOC") && b.equals("KE_SOC")) return "PAT_06";
     if (a.equals("VAI_TRON")) return "PAT_03";
     if (b.equals("VAI_TRON")) return a.startsWith("KE_") ? "PAT_02" : "PAT_01";
     return "PAT_07";

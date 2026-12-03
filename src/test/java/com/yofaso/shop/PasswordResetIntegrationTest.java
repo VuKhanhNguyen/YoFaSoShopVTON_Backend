@@ -55,7 +55,7 @@ class PasswordResetIntegrationTest {
   final HttpClient client=HttpClient.newHttpClient();
   @DynamicPropertySource static void properties(DynamicPropertyRegistry r) throws Exception {
     var root=Files.createTempDirectory(Path.of("target"),"otp-test-");
-    r.add("app.runtime-root",root::toString);r.add("app.storage-root",()->root.resolve("media").toString());
+    r.add("app.storage-root",()->root.resolve("media").toString());
     r.add("app.rate-limit",()->100000);r.add("app.ai.key",()->"test-only-internal-key-at-least-32-characters");
   }
   @BeforeEach @SuppressWarnings("unchecked") void user() {
@@ -85,14 +85,14 @@ class PasswordResetIntegrationTest {
   Map<String,Object> reset(String[] issued,String code) {return Map.of("requestId",issued[0],"email",email,"otp",code,"newPassword","AfterReset123");}
   @Test void resetConsumesOtpAndRevokesOldTokens() throws Exception {
     var issued=issue();
-    String persisted=db.runtime().get("passwordreset",issued[0]).toString();
+    String persisted=db.ephemeral().get("passwordreset",issued[0]).toString();
     assertFalse(persisted.contains(issued[1]));
     call("POST","/auth/reset-password",null,reset(issued,issued[1]),200);
     call("POST","/auth/reset-password",null,reset(issued,issued[1]),400);
     call("GET","/me",access,null,401);
     call("POST","/auth/refresh",null,Map.of("refreshToken",refresh),401);
     call("POST","/auth/login",null,Map.of("username",username,"password","AfterReset123"),200);
-    assertEquals(20,db.count("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"));
+    assertEquals(29,db.count("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'"));
   }
   @Test @SuppressWarnings("unchecked") void registrationNeedsOnlyTheFourRequestedFields() throws Exception {
     String name="four"+UUID.randomUUID().toString().replace("-","").substring(0,12);
@@ -115,7 +115,7 @@ class PasswordResetIntegrationTest {
     call("POST","/auth/reset-password",null,reset(issued,issued[1]),400);
   }
   @Test void expiredOtpCannotReset() throws Exception {
-    var issued=issue();db.runtime().patch("passwordreset",issued[0],"expires",0L);
+    var issued=issue();db.ephemeral().patch("passwordreset",issued[0],java.time.Duration.ofMinutes(1),"expires",0L);
     call("POST","/auth/reset-password",null,reset(issued,issued[1]),400);
   }
   @Test void duplicateAndUnknownEmailsDoNotSendOrRevealAccount() throws Exception {

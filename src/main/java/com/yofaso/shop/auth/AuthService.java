@@ -1,6 +1,7 @@
 package com.yofaso.shop.auth;
 
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
@@ -21,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Idempotency;
 import com.yofaso.shop.common.Problem;
+import com.yofaso.shop.order.OrderService;
 
 /** Tài khoản thật trong MySQL, BCrypt, access JWT 15 phút và refresh xoay vòng. */
 @Service
@@ -45,7 +47,27 @@ public class AuthService {
     this.catalogBase = catalogBase == null ? "" : catalogBase.replaceAll("/+$", "");
   }
 
-  /** Đăng ký luôn là CUSTOMER; client không được tự truyền role. */
+  /** Chuẩn hóa SĐT Việt Nam (+84 / 84 -> 0) để đối chiếu chính xác khách vãng lai. */
+  public static String normalizeVnPhone(String raw) {
+    if (raw == null) return "";
+    String clean = raw.trim().replaceAll("[\\s.\\-()]+", "");
+    if (clean.startsWith("+84") && clean.length() >= 11) {
+      return "0" + clean.substring(3);
+    }
+    if (clean.startsWith("84") && clean.length() == 11) {
+      return "0" + clean.substring(2);
+    }
+    return clean;
+  }
+
+  /** Kiểm tra tài khoản có phải là khách vãng lai thuần (chỉ mang duy nhất ROLE_WALK_IN_CUSTOMER). */
+  public static boolean isWalkInOnly(List<String> roles) {
+    return roles != null
+        && !roles.isEmpty()
+        && roles.stream().allMatch("ROLE_WALK_IN_CUSTOMER"::equals);
+  }
+
+  /** Đăng ký luôn là CUSTOMER; nếu SĐT thuộc khách vãng lai VT006 thì nâng cấp tại chỗ giữ nguyên điểm & lịch sử đơn. */
   @Transactional
   public Map<String, Object> register(AuthController.Register body) {
     validatePassword(body.password());
@@ -56,30 +78,163 @@ public class AuthService {
           "FULL_NAME_INVALID",
           "Họ và tên không được chứa số hoặc ký tự đặc biệt.");
     }
-    String email=AccountEmail.reserve(db,body.email(),"");
-    String id = Db.id("ND");
-    String gender = (body.gender() != null && Set.of("NAM", "NU", "KHAC").contains(body.gender().toUpperCase(Locale.ROOT)))
-        ? body.gender().toUpperCase(Locale.ROOT) : "NU";
+    String email = AccountEmail.reserve(db, body.email(), "");
+    String rawPhone = body.phone().trim();
+    String normPhone = normalizeVnPhone(rawPhone);
+    String fullName =
+        body.fullName() == null || body.fullName().isBlank()
+            ? body.username()
+            : body.fullName().trim();
+    String gender =
+        (body.gender() != null
+                && Set.of("NAM", "NU", "KHAC").contains(body.gender().toUpperCase(Locale.ROOT)))
+            ? body.gender().toUpperCase(Locale.ROOT)
+            : "NU";
+
+    var existingByPhone =
+        db.rows(
+            "SELECT MaNguoiDung FROM NguoiDung WHERE SoDienThoai=? OR SoDienThoai=? FOR UPDATE",
+            rawPhone,
+            normPhone);
+    if (!existingByPhone.isEmpty()) {
+      String existingId = Db.text(existingByPhone.getFirst(), "MaNguoiDung");
+      if (isWalkInOnly(roles(existingId))) {
+        Problem.require(
+            db.count(
+                    "SELECT COUNT(*) FROM NguoiDung WHERE TenDangNhap=? AND MaNguoiDung<>?",
+                    body.username(),
+                    existingId)
+                == 0,
+            409,
+            "USERNAME_IN_USE",
+            "Tên đăng nhập đã tồn tại.");
+        db.exec(
+            "UPDATE NguoiDung SET TenDangNhap=?,MatKhau=?,HoVaTen=?,SoDienThoai=?,Email=?,"
+                + "NgaySinh=?,GioiTinh=?,TrangThaiHoatDong='HOAT_DONG' WHERE MaNguoiDung=?",
+            body.username(),
+            passwords.encode(body.password()),
+            fullName,
+            rawPhone,
+            email,
+            body.dateOfBirth(),
+            gender,
+            existingId);
+        db.exec(
+            "DELETE FROM NguoiDung_VaiTro WHERE MaNguoiDung=? AND MaVaiTro="
+                + "(SELECT MaVaiTro FROM VaiTro WHERE TenVaiTro='ROLE_WALK_IN_CUSTOMER')",
+            existingId);
+        Problem.require(
+            db.exec(
+                    "INSERT INTO NguoiDung_VaiTro(MaNguoiDung,MaVaiTro)"
+                        + " SELECT ?,MaVaiTro FROM VaiTro WHERE TenVaiTro='ROLE_CUSTOMER'",
+                    existingId)
+                == 1,
+            503,
+            "ROLE_CONFIG_INVALID",
+            "Hệ thống chưa thiết lập vai trò khách hàng chuẩn.");
+        db.bumpAuthVersion(existingId);
+        grantWelcomeVouchers(existingId);
+        checkAndGrantBirthdayVoucher(existingId);
+        db.audit(existingId, "WALK_IN_UPGRADED_REGISTER", rawPhone);
+        return tokens(existingId);
+      }
+      throw new Problem(
+          409, "PHONE_IN_USE", "Số điện thoại này đã được sử dụng bởi tài khoản khác.");
+    }
+
+    String id = db.nextId("ND");
     db.exec(
         "INSERT INTO NguoiDung(MaNguoiDung,TenDangNhap,MatKhau,HoVaTen,SoDienThoai,Email,NgaySinh,GioiTinh)"
             + " VALUES(?,?,?,?,?,?,?,?)",
         id,
         body.username(),
         passwords.encode(body.password()),
-        body.fullName()==null || body.fullName().isBlank() ? body.username() : body.fullName().trim(),
-        body.phone(),
+        fullName,
+        rawPhone,
         email,
         body.dateOfBirth(),
         gender);
-    Problem.require(db.exec("INSERT INTO NguoiDung_VaiTro(MaNguoiDung,MaVaiTro)"
-        + " SELECT ?,MaVaiTro FROM VaiTro WHERE TenVaiTro='ROLE_CUSTOMER'", id) == 1,
-        503, "ROLE_CONFIG_INVALID", "Hệ thống chưa thiết lập vai trò khách hàng chuẩn.");
+    Problem.require(
+        db.exec(
+                "INSERT INTO NguoiDung_VaiTro(MaNguoiDung,MaVaiTro)"
+                    + " SELECT ?,MaVaiTro FROM VaiTro WHERE TenVaiTro='ROLE_CUSTOMER'",
+                id)
+            == 1,
+        503,
+        "ROLE_CONFIG_INVALID",
+        "Hệ thống chưa thiết lập vai trò khách hàng chuẩn.");
     grantWelcomeVouchers(id);
     checkAndGrantBirthdayVoucher(id);
     return tokens(id);
   }
 
-  /** Xác thực mà không tiết lộ tên đăng nhập có tồn tại hay không; chấp nhận tên đăng nhập, email hoặc SĐT. */
+  /**
+   * Khi tài khoản chính (OAuth/khách đã đăng nhập) gắn SĐT trùng với khách vãng lai VT006,
+   * hợp nhất toàn bộ điểm tích lũy, lịch sử điểm, đơn hàng và phiên thử đồ sang tài khoản chính rồi xóa stub VT006.
+   * Trả true nếu SĐT đã sẵn sàng gán cho targetUserId; ném 409 nếu trùng tài khoản khác và throwOnConflict=true.
+   */
+  public boolean mergeWalkInStubForPhone(String targetUserId, String rawPhone, boolean throwOnConflict) {
+    if (rawPhone == null || rawPhone.isBlank()) return true;
+    String clean = rawPhone.trim();
+    String norm = normalizeVnPhone(clean);
+    var others =
+        db.rows(
+            "SELECT MaNguoiDung, DiemTichLuy, HangThanhVien FROM NguoiDung"
+                + " WHERE (SoDienThoai=? OR SoDienThoai=?) AND MaNguoiDung<>? FOR UPDATE",
+            clean,
+            norm,
+            targetUserId);
+    if (others.isEmpty()) return true;
+
+    var other = others.getFirst();
+    String stubId = Db.text(other, "MaNguoiDung");
+    if (!isWalkInOnly(roles(stubId))) {
+      if (throwOnConflict) {
+        throw new Problem(
+            409, "PHONE_IN_USE", "Số điện thoại này đã được sử dụng bởi tài khoản khác.");
+      }
+      return false;
+    }
+
+    var target =
+        db.one(
+            "SELECT DiemTichLuy, HangThanhVien FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",
+            targetUserId);
+    int targetPoints = ((Number) target.getOrDefault("DiemTichLuy", 0)).intValue();
+    int stubPoints = ((Number) other.getOrDefault("DiemTichLuy", 0)).intValue();
+    String targetTier = Db.text(target, "HangThanhVien");
+    String stubTier = Db.text(other, "HangThanhVien");
+
+    db.exec("UPDATE DonHang SET MaNguoiDung=? WHERE MaNguoiDung=?", targetUserId, stubId);
+    db.exec("UPDATE LichSuDiemThuong SET MaNguoiDung=? WHERE MaNguoiDung=?", targetUserId, stubId);
+    db.exec("UPDATE PhienThuDoAo SET MaNguoiDung=? WHERE MaNguoiDung=?", targetUserId, stubId);
+    db.exec("UPDATE TacVuAI SET MaNguoiDung=? WHERE MaNguoiDung=?", targetUserId, stubId);
+    db.exec("DELETE FROM NguoiDung_KhuyenMai WHERE MaNguoiDung=?", stubId);
+    db.exec("DELETE FROM NguoiDung_VaiTro WHERE MaNguoiDung=?", stubId);
+    db.exec("DELETE FROM ThongBao WHERE MaNguoiDung=?", stubId);
+    db.exec("DELETE FROM ThietBiThongBao WHERE MaNguoiDung=?", stubId);
+    db.exec("DELETE FROM SoDiaChi WHERE MaNguoiDung=?", stubId);
+    db.exec("DELETE FROM GioHang WHERE MaNguoiDung=?", stubId);
+    db.exec("DELETE FROM NguoiDung WHERE MaNguoiDung=?", stubId);
+
+    int mergedPoints = Math.max(0, targetPoints + stubPoints);
+    int tierPts = OrderService.computeTierPoints(db, targetUserId, mergedPoints);
+    String baseTier = OrderService.tierForPoints(0, targetTier);
+    String highestExisting =
+        OrderService.tierForPoints(0, stubTier).equals(OrderService.tierForPoints(0, baseTier))
+            ? baseTier
+            : OrderService.higherTier(targetTier, stubTier);
+    String nextTier = OrderService.tierForPoints(tierPts, highestExisting);
+    db.exec(
+        "UPDATE NguoiDung SET DiemTichLuy=?, HangThanhVien=? WHERE MaNguoiDung=?",
+        mergedPoints,
+        nextTier,
+        targetUserId);
+    db.audit(targetUserId, "WALK_IN_MERGED_OAUTH", stubId + ":" + clean);
+    return true;
+  }
+
+  /** Xác thực mà không tiết lộ tên đăng nhập có tồn tại hay không; chấp nhận tên đăng nhập, email hoặc SĐT; chặn VT006. */
   @Transactional
   public Map<String, Object> login(String username, String password) {
     Problem.require(
@@ -102,41 +257,57 @@ public class AuthService {
         401,
         "LOGIN_FAILED",
         "Tên đăng nhập hoặc mật khẩu không đúng.");
-    return tokens(Db.text(users.getFirst(), "MaNguoiDung"));
+    String userId = Db.text(users.getFirst(), "MaNguoiDung");
+    Problem.require(
+        !isWalkInOnly(roles(userId)),
+        403,
+        "WALK_IN_LOGIN_FORBIDDEN",
+        "Tài khoản khách vãng lai chưa kích hoạt đăng nhập. Vui lòng đăng ký bằng chính số điện thoại này để giữ nguyên điểm tích lũy.");
+    return tokens(userId);
   }
 
-  /** Refresh chỉ dùng một lần; khóa bản ghi để tránh hai lần xoay đồng thời. */
+  /** Refresh chỉ dùng một lần; đọc và xóa nguyên tử qua EphemeralStore (Redis/RAM). */
   @Transactional
   public synchronized Map<String, Object> refresh(String token) {
-    Map<String,Object> row;
-    try { row = db.runtime().get("refresh", Idempotency.hash(token)); }
-    catch (Problem e) { throw new Problem(401, "REFRESH_INVALID", "Refresh token không hợp lệ."); }
-    Problem.require(((Number)row.get("ExpiresAt")).longValue() > System.currentTimeMillis(),
-        401, "REFRESH_INVALID", "Refresh token đã hết hạn.");
+    String tokenHash = Idempotency.hash(token);
+    Map<String, Object> row = db.ephemeral().consume("refresh", tokenHash);
+    Problem.require(row != null, 401, "REFRESH_INVALID", "Refresh token không hợp lệ.");
+    Problem.require(
+        ((Number) row.get("ExpiresAt")).longValue() > System.currentTimeMillis(),
+        401,
+        "REFRESH_INVALID",
+        "Refresh token đã hết hạn.");
     String id = Db.text(row, "MaNguoiDung");
-    var user = db.one("SELECT TrangThaiHoatDong,MatKhau FROM NguoiDung WHERE MaNguoiDung=?", id);
+    var user =
+        db.one(
+            "SELECT TrangThaiHoatDong,MatKhau,PhienBanXacThuc FROM NguoiDung WHERE MaNguoiDung=?",
+            id);
     Problem.require(
         "HOAT_DONG".equals(user.get("TrangThaiHoatDong")),
         401,
         "ACCOUNT_LOCKED",
         "Tài khoản đang khóa.");
-    Problem.require(Objects.equals(row.get("credentialStamp"), Idempotency.hash(Db.text(user,"MatKhau")))
-        && ((Number)row.get("authVersion")).longValue() == db.runtime().version(id),
-        401, "REFRESH_INVALID", "Thông tin xác thực đã thay đổi.");
-    db.runtime().remove("refresh", Idempotency.hash(token));
+    long currentVersion =
+        user.get("PhienBanXacThuc") instanceof Number n ? n.longValue() : db.authVersion(id);
+    Problem.require(
+        Objects.equals(row.get("credentialStamp"), Idempotency.hash(Db.text(user, "MatKhau")))
+            && ((Number) row.get("authVersion")).longValue() == currentVersion,
+        401,
+        "REFRESH_INVALID",
+        "Thông tin xác thực đã thay đổi.");
     return tokens(id);
   }
 
   /** Logout thu hồi refresh được cấp cho đúng người dùng hiện tại. */
   public void logout(String id, String token) {
-    synchronized (db.runtime()) {
-      var rows = db.runtime().find("refresh", r -> id.equals(r.get("MaNguoiDung")));
-      if (rows.stream().anyMatch(r -> Idempotency.hash(token).equals(r.get("TokenHash"))))
-        db.runtime().remove("refresh", Idempotency.hash(token));
+    String tokenHash = Idempotency.hash(token);
+    var row = db.ephemeral().get("refresh", tokenHash);
+    if (row != null && id.equals(row.get("MaNguoiDung"))) {
+      db.ephemeral().remove("refresh", tokenHash);
     }
   }
 
-  /** Chỉ trả hồ sơ an toàn, không có password hash hay AuthVersion. */
+  /** Chỉ trả hồ sơ an toàn, không có password hash hay PhienBanXacThuc; bổ sung tierPoints xét hạng trọn đời. */
   public Map<String, Object> me(String id) {
     checkAndGrantBirthdayVoucher(id);
     var user =
@@ -145,6 +316,8 @@ public class AuthService {
                 + " AS phone,Email AS email,NgaySinh AS dateOfBirth,GioiTinh AS gender,DiemTichLuy AS loyaltyPoints,HangThanhVien AS"
                 + " membership,AnhDaiDien AS avatarKey FROM NguoiDung WHERE MaNguoiDung=?",
             id);
+    int walletPoints = ((Number) user.getOrDefault("loyaltyPoints", 0)).intValue();
+    user.put("tierPoints", OrderService.computeTierPoints(db, id, walletPoints));
     user.put("roles", roles(id));
     user.put(
         "linkedProviders",
@@ -203,7 +376,7 @@ public class AuthService {
         "UPDATE NguoiDung SET MatKhau=? WHERE MaNguoiDung=?",
         passwords.encode(next),
         id);
-    db.runtime().bump(id);
+    db.bumpAuthVersion(id);
   }
 
   /** Cấp cặp JWT + refresh token cho các luồng xác thực nội bộ (đăng nhập thường & OAuth2). */
@@ -211,10 +384,13 @@ public class AuthService {
     return tokens(id);
   }
 
-  /** Cấp access và refresh; refresh chỉ lưu SHA256 trong manifest riêng. */
+  /** Cấp access và refresh; refresh lưu SHA256 trong EphemeralStore (TTL 7 ngày). */
   private Map<String, Object> tokens(String id) {
     var now = Instant.now();
-    var user = db.one("SELECT MatKhau FROM NguoiDung WHERE MaNguoiDung=?", id);
+    var user = db.one("SELECT MatKhau,PhienBanXacThuc FROM NguoiDung WHERE MaNguoiDung=?", id);
+    long authVer =
+        user.get("PhienBanXacThuc") instanceof Number n ? n.longValue() : db.authVersion(id);
+    String credStamp = Idempotency.hash(Db.text(user, "MatKhau"));
     var claims =
         JwtClaimsSet.builder()
             .issuer("yofasoshop")
@@ -222,8 +398,8 @@ public class AuthService {
             .subject(id)
             .issuedAt(now)
             .expiresAt(now.plusSeconds(900))
-            .claim("authVersion", db.runtime().version(id))
-            .claim("credentialStamp", Idempotency.hash(Db.text(user, "MatKhau")))
+            .claim("authVersion", authVer)
+            .claim("credentialStamp", credStamp)
             .claim("roles", roles(id))
             .build();
     String access =
@@ -233,10 +409,18 @@ public class AuthService {
     byte[] random = new byte[48];
     new SecureRandom().nextBytes(random);
     String refresh = Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-    db.runtime().put("refresh", Idempotency.hash(refresh), Map.of(
-        "TokenHash", Idempotency.hash(refresh), "MaNguoiDung", id,
-        "ExpiresAt", now.plusSeconds(7L*86400).toEpochMilli(),
-        "authVersion", db.runtime().version(id), "credentialStamp", Idempotency.hash(Db.text(user,"MatKhau"))));
+    String tokenHash = Idempotency.hash(refresh);
+    db.ephemeral()
+        .putUserToken(
+            id,
+            tokenHash,
+            Db.row(
+                "TokenHash", tokenHash,
+                "MaNguoiDung", id,
+                "ExpiresAt", now.plusSeconds(7L * 86400).toEpochMilli(),
+                "authVersion", authVer,
+                "credentialStamp", credStamp),
+            Duration.ofDays(7));
     return Map.of(
         "accessToken",
         access,
@@ -271,7 +455,7 @@ public class AuthService {
     }
   }
 
-  /** Tự động kiểm tra và tặng voucher BIRTHDAY15 nếu hôm nay là sinh nhật của user và trong năm chưa nhận. */
+  /** Tự động kiểm tra và tặng voucher BIRTHDAY15 trong cả tháng sinh nhật cho khách hàng ROLE_CUSTOMER (1 lần/năm, an toàn năm thứ 2+). */
   public void checkAndGrantBirthdayVoucher(String userId) {
     try {
       int granted = db.exec(
@@ -284,20 +468,29 @@ public class AuthService {
               + "  AND km.TrangThai = 'DANG_DIEN_RA' "
               + "  AND u.NgaySinh IS NOT NULL "
               + "  AND MONTH(u.NgaySinh) = MONTH(CURRENT_DATE) "
-              + "  AND DAY(u.NgaySinh) = DAY(CURRENT_DATE) "
               + "  AND u.TrangThaiHoatDong = 'HOAT_DONG' "
+              + "  AND EXISTS ("
+              + "      SELECT 1 FROM NguoiDung_VaiTro nv "
+              + "      JOIN VaiTro vt ON vt.MaVaiTro = nv.MaVaiTro "
+              + "      WHERE nv.MaNguoiDung = u.MaNguoiDung AND vt.TenVaiTro = 'ROLE_CUSTOMER'"
+              + "  ) "
               + "  AND NOT EXISTS ("
               + "      SELECT 1 FROM NguoiDung_KhuyenMai ndkm "
               + "      WHERE ndkm.MaNguoiDung = u.MaNguoiDung "
               + "        AND ndkm.MaKhuyenMai = km.MaKhuyenMai "
               + "        AND YEAR(ndkm.NgayThuThap) = YEAR(CURRENT_DATE)"
-              + "  )",
+              + "  ) "
+              + "ON DUPLICATE KEY UPDATE "
+              + "  NgayThuThap = CURRENT_TIMESTAMP, "
+              + "  TrangThai = 'CHUA_DUNG', "
+              + "  NgaySuDung = NULL, "
+              + "  MaDonHangDaDung = NULL",
           userId);
       if (granted > 0 && notifications != null) {
         notifications.notifyUser(
             userId,
-            "Chúc mừng sinh nhật từ YoFaSo!",
-            "YoFaSo gửi tặng bạn mã ưu đãi sinh nhật BIRTHDAY15 giảm 15% trong ví voucher. Chúc bạn một ngày thật rực rỡ!",
+            "Chúc mừng tháng sinh nhật từ YoFaSo!",
+            "YoFaSo gửi tặng bạn mã ưu đãi BIRTHDAY15 giảm 15% (tối đa 150.000đ) trong ví voucher, áp dụng cho 1 đơn hàng suốt tháng sinh nhật!",
             "KHUYEN_MAI",
             "/promotions");
       }

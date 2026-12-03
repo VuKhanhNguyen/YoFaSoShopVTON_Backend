@@ -592,6 +592,8 @@ public class ChatService {
     sb.append("- Giờ làm việc: ").append(hours).append("\n");
     sb.append("- Showroom: ").append(showroomName).append(" — ").append(showroomAddress).append("\n");
     sb.append("- Chính sách đổi trả O2O: Miễn phí đổi size/mẫu trong 30 ngày (đổi online hoặc mang trực tiếp ra Showroom kèm mã đơn DH...).\n");
+    sb.append("- Chính sách điểm thưởng & Hội viên: Tích 1 điểm cho mỗi 10.000đ tiền hàng thực trả (sau giảm giá, không tính phí ship) cho cả khách có tài khoản và khách vãng lai đã lưu SĐT. Đổi điểm giảm giá theo bội số 10 điểm = 1.000đ (tối đa 500 điểm = 50.000đ/đơn; không trừ vào phí vận chuyển). Xét hạng thành viên (Đồng <100, Bạc 100–299, Vàng 300–499, Kim cương >=500) theo tổng điểm tích lũy trọn đời từ các đơn hoàn tất nên đổi điểm không làm tụt hay chậm lên hạng.\n");
+    sb.append("- Ưu đãi sinh nhật BIRTHDAY15: Hội viên có tài khoản được giảm 15% (tối đa 150.000đ) cho 1 đơn hàng bất kỳ trong suốt tháng sinh nhật (mỗi năm 1 lần).\n");
     sb.append("- Bảng quy đổi size tham khảo: XS (<45kg, <1m55), S (45-52kg, 1m55-1m62), M (52-60kg, 1m60-1m68), L (60-68kg, 1m66-1m74), XL (68-78kg, 1m72-1m80), XXL (>78kg).\n\n");
 
     // 2. Truy vấn sản phẩm & tồn kho live từ DB

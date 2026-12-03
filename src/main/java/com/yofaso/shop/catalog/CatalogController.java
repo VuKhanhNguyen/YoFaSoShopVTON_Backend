@@ -32,7 +32,7 @@ public class CatalogController {
               regexp =
                   "NGAN_TREN_GOI|LUNG_NGANG_GOI|MIDI_QUA_GOI|DAI_CHAM_GOT|AO_CROPTOP|AO_TIEU_CHUAN|AO_DANG_DAI")
           String length,
-      @NotNull @Pattern(regexp = "VAI_TRON|HOA_VAN_NHO|HOA_TO_BAN|KE_SOC_TAM|KE_CARO|IN_HINH")
+      @NotNull @Pattern(regexp = "VAI_TRON|HOA_TIET_NHO|HOA_TIET_LON|KE_SOC|KE_CARO|IN_HINH")
           String pattern,
       @NotNull @Pattern(regexp = "upper_body|lower_body|dress") String vtonCategory,
       @NotBlank @Size(max = 50) String subtype,
@@ -147,7 +147,7 @@ public class CatalogController {
     response.put("fit",VietnameseLabels.options("OM_SAT","SUONG_VUA","RONG_OVERSIZE"));
     response.put("waist",VietnameseLabels.options("CAP_CAO","CAP_VUA","CAP_TRE","KHONG_AP_DUNG"));
     response.put("length",VietnameseLabels.options("AO_CROPTOP","AO_TIEU_CHUAN","AO_DANG_DAI","NGAN_TREN_GOI","LUNG_NGANG_GOI","MIDI_QUA_GOI","DAI_CHAM_GOT"));
-    response.put("pattern",VietnameseLabels.options("VAI_TRON","HOA_VAN_NHO","HOA_TO_BAN","KE_SOC_TAM","KE_CARO","IN_HINH"));
+    response.put("pattern",VietnameseLabels.options("VAI_TRON","HOA_TIET_NHO","HOA_TIET_LON","KE_SOC","KE_CARO","IN_HINH"));
     response.put("vtonCategory",VietnameseLabels.options("upper_body","lower_body","dress"));
     response.put("subtypes",VietnameseLabels.options(
         "short_sleeved_shirt","long_sleeved_shirt","short_sleeved_outwear","long_sleeved_outwear",

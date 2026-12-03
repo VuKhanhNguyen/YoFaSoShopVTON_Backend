@@ -19,14 +19,14 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
       {"CAP_CAO","Cạp cao"},{"CAP_VUA","Cạp vừa"},{"CAP_TRE","Cạp trễ"},{"KHONG_AP_DUNG","Không áp dụng"},
       {"NGAN_TREN_GOI","Ngắn trên gối"},{"LUNG_NGANG_GOI","Lửng ngang gối"},{"MIDI_QUA_GOI","Midi qua gối"},{"DAI_CHAM_GOT","Dài chạm gót"},
       {"AO_CROPTOP","Áo croptop"},{"AO_TIEU_CHUAN","Áo tiêu chuẩn"},{"AO_DANG_DAI","Áo dáng dài"},
-      {"VAI_TRON","Vải trơn"},{"HOA_VAN_NHO","Hoa văn nhỏ"},{"HOA_TO_BAN","Hoa to bản"},{"KE_SOC_TAM","Kẻ sọc tăm"},{"KE_CARO","Kẻ ca rô"},{"IN_HINH","In hình"},
+      {"VAI_TRON","Vải trơn"},{"HOA_TIET_NHO","Họa tiết nhỏ"},{"HOA_TIET_LON","Họa tiết lớn"},{"KE_SOC","Kẻ sọc"},{"KE_CARO","Kẻ ca rô"},{"IN_HINH","In hình"},
       {"BAN_NHAP","Bản nháp"},{"DANG_XU_LY_AI","Đang xử lý AI"},{"DANG_KINH_DOANH","Đang kinh doanh"},{"NGUNG_KINH_DOANH","Ngừng kinh doanh"},
       {"DANG_BAN","Đang bán"},{"HET_HANG","Hết hàng"},{"NGUNG_BAN","Ngừng bán"},{"HOAT_DONG","Hoạt động"},{"KHOA_TAM_THOI","Khóa tạm thời"},
       {"upper_body","Áo"},{"lower_body","Quần / chân váy"},{"dress","Đầm liền"},
       {"CHO_XAC_NHAN","Chờ xác nhận"},{"DA_XAC_NHAN","Đã xác nhận"},{"DANG_CHUAN_BI_HANG","Đang chuẩn bị hàng"},{"CHO_GIAO_HANG","Chờ giao hàng"},
       {"DANG_GIAO_HANG","Đang giao hàng"},{"HOAN_TAT","Hoàn tất"},{"DA_HUY","Đã hủy"},{"GIAO_HANG_THAT_BAI","Giao hàng thất bại"},{"HOAN_VE_KHO","Hoàn về kho"},
       {"CHUA_THANH_TOAN","Chưa thanh toán"},{"DA_THANH_TOAN","Đã thanh toán"},{"DA_HOAN_TIEN","Đã hoàn tiền"},
-      {"COD_TIEN_MAT_KHI_NHAN","COD - tiền mặt khi nhận"},{"VIETQR_CHUYEN_KHOAN_ONLINE","VietQR chuyển khoản online"},{"TIEN_MAT_TAI_QUAY","Tiền mặt tại quầy"},{"VIETQR_TAI_QUAY","VietQR tại quầy"},
+      {"COD_TIEN_MAT_KHI_NHAN","COD - tiền mặt khi nhận"},{"COD_VIETQR_KHI_NHAN","COD - VietQR khi nhận"},{"VIETQR_CHUYEN_KHOAN_ONLINE","VietQR chuyển khoản online"},{"TIEN_MAT_TAI_QUAY","Tiền mặt tại quầy"},{"VIETQR_TAI_QUAY","VietQR tại quầy"},{"DIEM_THUONG","Thanh toán bằng điểm thưởng"},
       {"ONLINE_APP","Online"},{"TAI_QUAY_POS","Tại quầy POS"},{"CHO_XU_LY","Chờ xử lý"},{"DANG_RENDER_GPU","Đang tạo ảnh thử đồ"},{"THANH_CONG","Thành công"},{"THAT_BAI","Thất bại"},
       {"CHUA_XEM","Chưa xem"},{"DA_THU_THEM","Đã thử thêm"},{"DA_THEM_GIO_HANG","Đã thêm giỏ hàng"},{"DA_MUA","Đã mua"},
       {"DANG_MO","Đang mở ca"},{"DA_DONG_CHO_DUYET","Đã đóng ca, chờ duyệt"},{"DA_DUYET","Đã duyệt"},
@@ -55,7 +55,8 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
       {"CHO_THU_NGAN_XAC_NHAN","Chờ thu ngân xác nhận"},{"DA_QUYET_TOAN","Đã quyết toán"},{"TU_CHOI","Từ chối — yêu cầu nộp lại"},
       {"CHO_XU_LY_LOI","Chờ xử lý hàng lỗi"},{"PHUC_HOI_TON_KHO","Đã sửa & nhập lại kho bán"},{"DA_THANH_LY","Đã thanh lý"},{"DA_XUAT_HUY","Đã xuất hủy"},
       {"HEN_LAI","Hẹn giao lại"},{"HOAN_TRA","Hoàn trả về kho"},
-      {"KHONG_NGHE_MAY","Khách không nghe máy"},{"HEN_GIAO_LAI","Khách hẹn giao lại"},{"SAI_DIA_CHI","Sai địa chỉ giao hàng"},{"TU_CHOI_NHAN","Khách từ chối nhận hàng"}
+      {"KHONG_NGHE_MAY","Khách không nghe máy"},{"HEN_GIAO_LAI","Khách hẹn giao lại"},{"SAI_DIA_CHI","Sai địa chỉ giao hàng"},{"TU_CHOI_NHAN","Khách từ chối nhận hàng"},
+      {"ROLE_WALK_IN_CUSTOMER","Khách vãng lai"},{"CONG_MUA_HANG","Tích điểm mua hàng"},{"DOI_GIAM_GIA","Đổi điểm giảm giá"},{"HOAN_DOI_DIEM","Hoàn điểm đã đổi"},{"THU_HOI_CONG_DIEM","Thu hồi điểm đã cộng"}
     };
     for(var pair:other) labels.put(pair[0],pair[1]);
     LABELS=Collections.unmodifiableMap(labels);

@@ -4,7 +4,6 @@ import com.yofaso.shop.ai.MediaService;
 import com.yofaso.shop.ai.R2Storage;
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Problem;
-import com.yofaso.shop.common.RuntimeState;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -30,7 +29,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Luồng OAuth2 Broker (Google + PKCE & Facebook) cho khách hàng trên Mobile/Expo Web.
- * Giữ client secret hoàn toàn trên Backend; state/code/linkToken dùng một lần với TTL ngắn trong RuntimeState.
+ * Giữ client secret hoàn toàn trên Backend; state/code/linkToken dùng một lần với TTL ngắn trong EphemeralStore (Redis/RAM).
  */
 @Service
 public class SocialAuthService {
@@ -460,7 +459,7 @@ public class SocialAuthService {
                 409,
                 "OAUTH_ALREADY_LINKED_OTHER_USER",
                 "Tài khoản " + providerLabel(profile.provider()) + " này đã được liên kết với người dùng khác.");
-            return RuntimeState.row("type", "LINKED", "userId", userId, "provider", profile.provider());
+            return Db.row("type", "LINKED", "userId", userId, "provider", profile.provider());
           }
 
           var byProvider =
@@ -481,7 +480,7 @@ public class SocialAuthService {
               profile.provider(),
               profile.externalId());
           db.audit(userId, "OAUTH_ACCOUNT_LINKED", profile.provider());
-          return RuntimeState.row("type", "LINKED", "userId", userId, "provider", profile.provider());
+          return Db.row("type", "LINKED", "userId", userId, "provider", profile.provider());
         });
   }
 
@@ -511,7 +510,7 @@ public class SocialAuthService {
                     "Tài khoản đang bị tạm khóa. Vui lòng liên hệ cửa hàng để được hỗ trợ.");
                 assertCustomerOnly(uid);
                 db.audit(uid, "OAUTH_LOGIN", profile.provider());
-                return RuntimeState.row(
+                return Db.row(
                     "type", "LOGIN",
                     "userId", uid,
                     "provider", profile.provider(),
@@ -586,7 +585,7 @@ public class SocialAuthService {
                           + existingMethodText
                           + ").";
 
-                  return RuntimeState.row(
+                  return Db.row(
                       "type", "LINK_REQUIRED",
                       "linkToken", linkToken,
                       "provider", profile.provider(),
@@ -630,7 +629,7 @@ public class SocialAuthService {
               auth.grantWelcomeVouchers(userId);
               db.audit(userId, "OAUTH_REGISTER", profile.provider());
 
-              return RuntimeState.row(
+              return Db.row(
                   "type", "LOGIN",
                   "userId", userId,
                   "provider", profile.provider(),
@@ -880,9 +879,9 @@ public class SocialAuthService {
     return normalized.replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
   }
 
-  // ==================== RUNTIME STATE (ATOMIC SINGLE-USE TOKENS) ====================
+  // ==================== EPHEMERAL STATE (ATOMIC SINGLE-USE TOKENS WITH TTL) ====================
 
-  private synchronized void storeState(
+  private void storeState(
       String state,
       String provider,
       String verifier,
@@ -890,63 +889,59 @@ public class SocialAuthService {
       String mode,
       String linkUserId,
       long expiresAt) {
-    purgeExpired("oauthstate");
-    db.runtime()
+    db.ephemeral()
         .put(
             "oauthstate",
             state,
-            RuntimeState.row(
+            Db.row(
                 "state", state,
                 "provider", provider,
                 "verifier", verifier,
                 "redirectUri", redirectUri,
                 "mode", mode == null ? "login" : mode,
                 "linkUserId", linkUserId == null ? "" : linkUserId,
-                "expiresAt", expiresAt));
+                "expiresAt", expiresAt),
+            Duration.ofMillis(STATE_TTL_MS));
   }
 
-  private synchronized Map<String, Object> consumeState(String state) {
+  private Map<String, Object> consumeState(String state) {
     if (state == null || state.isBlank()) return null;
-    var row = db.runtime().findById("oauthstate", state);
+    var row = db.ephemeral().consume("oauthstate", state);
     if (row == null) return null;
-    db.runtime().remove("oauthstate", state);
     long expiresAt = ((Number) row.getOrDefault("expiresAt", 0L)).longValue();
     return expiresAt > System.currentTimeMillis() ? row : null;
   }
 
-  private synchronized String issueOneTimeCode(Map<String, Object> payload) {
-    purgeExpired("oauthcode");
+  private String issueOneTimeCode(Map<String, Object> payload) {
     String code = randomToken(32);
     var copy = new LinkedHashMap<String, Object>(payload);
     copy.put("code", code);
     copy.put("expiresAt", System.currentTimeMillis() + CODE_TTL_MS);
-    db.runtime().put("oauthcode", code, copy);
+    db.ephemeral().put("oauthcode", code, copy, Duration.ofMillis(CODE_TTL_MS));
     return code;
   }
 
-  private synchronized Map<String, Object> consumeOneTimeCode(String code) {
+  private Map<String, Object> consumeOneTimeCode(String code) {
     if (code == null || code.isBlank()) return null;
-    var row = db.runtime().findById("oauthcode", code);
+    var row = db.ephemeral().consume("oauthcode", code);
     if (row == null) return null;
-    db.runtime().remove("oauthcode", code);
     long expiresAt = ((Number) row.getOrDefault("expiresAt", 0L)).longValue();
     return expiresAt > System.currentTimeMillis() ? row : null;
   }
 
-  private synchronized String storeLinkToken(
+  private String storeLinkToken(
       String targetUserId,
       String provider,
       String externalId,
       String email,
       String fullName,
       String pictureUrl) {
-    purgeExpired("oauthlink");
     String token = randomToken(32);
-    db.runtime()
+    db.ephemeral()
         .put(
             "oauthlink",
             token,
-            RuntimeState.row(
+            Db.row(
                 "linkToken", token,
                 "targetUserId", targetUserId,
                 "provider", provider,
@@ -954,36 +949,17 @@ public class SocialAuthService {
                 "email", email == null ? "" : email,
                 "fullName", fullName == null ? "" : fullName,
                 "pictureUrl", pictureUrl == null ? "" : pictureUrl,
-                "expiresAt", System.currentTimeMillis() + LINK_TOKEN_TTL_MS));
+                "expiresAt", System.currentTimeMillis() + LINK_TOKEN_TTL_MS),
+            Duration.ofMillis(LINK_TOKEN_TTL_MS));
     return token;
   }
 
-  private synchronized Map<String, Object> consumeLinkToken(String linkToken) {
+  private Map<String, Object> consumeLinkToken(String linkToken) {
     if (linkToken == null || linkToken.isBlank()) return null;
-    var row = db.runtime().findById("oauthlink", linkToken);
+    var row = db.ephemeral().consume("oauthlink", linkToken);
     if (row == null) return null;
-    db.runtime().remove("oauthlink", linkToken);
     long expiresAt = ((Number) row.getOrDefault("expiresAt", 0L)).longValue();
     return expiresAt > System.currentTimeMillis() ? row : null;
-  }
-
-  private void purgeExpired(String collection) {
-    long now = System.currentTimeMillis();
-    String idField =
-        switch (collection) {
-          case "oauthstate" -> "state";
-          case "oauthcode" -> "code";
-          case "oauthlink" -> "linkToken";
-          default -> "id";
-        };
-    for (var old :
-        db.runtime()
-            .find(
-                collection,
-                r -> ((Number) r.getOrDefault("expiresAt", 0L)).longValue() <= now)) {
-      String id = Db.text(old, idField);
-      if (!id.isBlank()) db.runtime().remove(collection, id);
-    }
   }
 
   // ==================== VALIDATION & URL HELPERS ====================

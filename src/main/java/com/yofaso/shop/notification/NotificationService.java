@@ -2,17 +2,18 @@ package com.yofaso.shop.notification;
 
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Problem;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Trung tâm điều phối thông báo đa kênh:
@@ -34,6 +35,7 @@ public class NotificationService {
   private final Db db;
   private final NotificationStreamService stream;
   private final PushNotificationService push;
+  private final JsonMapper json;
   private final int lowStockThreshold;
   private final int retentionDays;
   private final ConcurrentHashMap<String, Long> lowStockCooldown = new ConcurrentHashMap<>();
@@ -42,11 +44,23 @@ public class NotificationService {
       Db db,
       NotificationStreamService stream,
       PushNotificationService push,
+      int lowStockThreshold,
+      int retentionDays) {
+    this(db, stream, push, JsonMapper.builder().build(), lowStockThreshold, retentionDays);
+  }
+
+  @Autowired
+  public NotificationService(
+      Db db,
+      NotificationStreamService stream,
+      PushNotificationService push,
+      JsonMapper json,
       @Value("${app.notifications.low-stock-threshold:5}") int lowStockThreshold,
       @Value("${app.notifications.retention-days:90}") int retentionDays) {
     this.db = db;
     this.stream = stream;
     this.push = push;
+    this.json = json != null ? json : JsonMapper.builder().build();
     this.lowStockThreshold = Math.max(0, lowStockThreshold);
     this.retentionDays = Math.max(7, retentionDays);
   }
@@ -127,7 +141,7 @@ public class NotificationService {
       Map<String, Object> extraData) {
     if (userId == null || userId.isBlank()) return;
     String safeCategory = (category == null || category.isBlank()) ? "LIVE_CHAT" : category.trim().toUpperCase(Locale.ROOT);
-    String safeTitle = clip(title == null ? "Tin nhắn mới từ YoFaSo" : title.trim(), 120);
+    String safeTitle = clip(title == null || title.isBlank() ? "Tin nhắn mới từ YoFaSo" : title.trim(), 120);
     String safeContent = content == null ? "" : content.trim();
     runAfterCommit(
         () -> {
@@ -327,22 +341,32 @@ public class NotificationService {
     return Map.of("unregistered", true, "updated", updated);
   }
 
-  /** Đọc tùy chọn bật/tắt thông báo theo nhóm của người dùng (mặc định bật toàn bộ). */
+  /** Đọc tùy chọn bật/tắt thông báo theo nhóm từ NguoiDung.CauHinhThongBao (mặc định bật toàn bộ). */
+  @SuppressWarnings("unchecked")
   public Map<String, Boolean> getPreferences(String userId) {
     Map<String, Boolean> result = new LinkedHashMap<>();
     for (String k : PREF_KEYS) result.put(k, true);
     try {
-      var saved = db.runtime().get("notificationprefs", userId);
-      for (String k : PREF_KEYS) {
-        if (saved.containsKey(k)) {
-          result.put(k, Boolean.TRUE.equals(saved.get(k)));
+      var rows = db.rows("SELECT CauHinhThongBao FROM NguoiDung WHERE MaNguoiDung=?", userId);
+      if (!rows.isEmpty()) {
+        Object raw = rows.getFirst().get("CauHinhThongBao");
+        if (raw != null) {
+          String jsonText = raw.toString().trim();
+          if (!jsonText.isEmpty()) {
+            Map<String, Object> saved = json.readValue(jsonText, Map.class);
+            for (String k : PREF_KEYS) {
+              if (saved.containsKey(k)) {
+                result.put(k, Boolean.TRUE.equals(saved.get(k)));
+              }
+            }
+          }
         }
       }
     } catch (Exception ignored) {}
     return result;
   }
 
-  /** Cập nhật tùy chọn bật/tắt từng nhóm thông báo đẩy của người dùng. */
+  /** Cập nhật tùy chọn bật/tắt từng nhóm thông báo đẩy vào cột NguoiDung.CauHinhThongBao. */
   public Map<String, Boolean> updatePreferences(String userId, Map<String, Boolean> incoming) {
     Map<String, Boolean> merged = getPreferences(userId);
     if (incoming != null) {
@@ -353,11 +377,10 @@ public class NotificationService {
         }
       }
     }
-    Map<String, Object> toStore = new LinkedHashMap<>();
-    toStore.put("userId", userId);
-    toStore.put("updatedAt", Instant.now().toString());
-    toStore.putAll(merged);
-    db.runtime().put("notificationprefs", userId, toStore);
+    db.exec(
+        "UPDATE NguoiDung SET CauHinhThongBao=? WHERE MaNguoiDung=?",
+        json.writeValueAsString(merged),
+        userId);
     return merged;
   }
 

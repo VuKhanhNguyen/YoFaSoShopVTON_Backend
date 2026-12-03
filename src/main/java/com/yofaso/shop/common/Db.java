@@ -6,21 +6,22 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-/** SQL tham số hóa, dùng trực tiếp tên bảng ERD; không ghép tên cột từ request. */
+/** SQL tham số hóa, dùng trực tiếp tên bảng ERD 28 bảng; không ghép tên cột từ request. */
 @Repository
 public class Db {
   private static final Logger log = LoggerFactory.getLogger(Db.class);
   private static volatile Db instance;
 
   public final JdbcTemplate jdbc;
-  public final RuntimeState runtime;
+  public final EphemeralStore ephemeral;
 
   public record PrefixMeta(String table, String column, int digits) {}
 
-  /** Cấu hình tiền tố và độ dài số tự tăng cho toàn bộ 20 bảng có khóa chính đơn theo ERD 23 bảng và dữ liệu mẫu. */
+  /** Cấu hình tiền tố và độ dài số tự tăng cho toàn bộ 25 bảng có khóa chính đơn tự tăng theo ERD 28 bảng. */
   public static final Map<String, PrefixMeta> PREFIX_MAP = Map.ofEntries(
       Map.entry("ND", new PrefixMeta("NguoiDung", "MaNguoiDung", 8)),
       Map.entry("LK", new PrefixMeta("LienKetDangNhap", "MaLienKet", 8)),
@@ -41,19 +42,41 @@ public class Db {
       Map.entry("CA", new PrefixMeta("CaLamViecThuNgan", "MaCaLamViec", 6)),
       Map.entry("DG", new PrefixMeta("DanhGiaSanPham", "MaDanhGia", 8)),
       Map.entry("TB", new PrefixMeta("ThongBao", "MaThongBao", 8)),
-      Map.entry("TN", new PrefixMeta("TinNhanTrucTuyen", "MaTinNhan", 8))
+      Map.entry("TN", new PrefixMeta("TinNhanTrucTuyen", "MaTinNhan", 8)),
+      Map.entry("QT", new PrefixMeta("QuyetToanCOD", "MaQuyetToan", 8)),
+      Map.entry("GD", new PrefixMeta("LichSuDiemThuong", "MaGiaoDichDiem", 8)),
+      Map.entry("HL", new PrefixMeta("KhoHangLoi", "MaHangLoi", 8)),
+      Map.entry("KK", new PrefixMeta("PhieuKiemKeKho", "MaPhieuKiemKe", 8)),
+      Map.entry("PA", new PrefixMeta("TacVuAI", "MaTacVu", 8))
   );
 
   private final ConcurrentHashMap<String, AtomicLong> counters = new ConcurrentHashMap<>();
 
-  /** Nhận JdbcTemplate dùng chung transaction do Spring quản lý. */
-  public Db(JdbcTemplate jdbc, RuntimeState runtime) {
+  /** Tạo LinkedHashMap cho phép giá trị null. */
+  public static Map<String, Object> row(Object... fields) {
+    var result = new LinkedHashMap<String, Object>();
+    for (int i = 0; i + 1 < fields.length; i += 2) {
+      result.put(fields[i].toString(), fields[i + 1]);
+    }
+    return result;
+  }
+
+  /** Nhận JdbcTemplate và EphemeralStore (Redis hoặc InMemory) do Spring quản lý. */
+  @Autowired
+  public Db(JdbcTemplate jdbc, EphemeralStore ephemeral) {
     this.jdbc = jdbc;
-    this.runtime = runtime;
+    this.ephemeral = ephemeral != null ? ephemeral : new InMemoryEphemeralStore();
     Db.instance = this;
   }
 
-  public RuntimeState runtime() { return runtime; }
+  /** Constructor tiện lợi cho unit test không cần cấu hình Redis. */
+  public Db(JdbcTemplate jdbc) {
+    this(jdbc, new InMemoryEphemeralStore());
+  }
+
+  public EphemeralStore ephemeral() {
+    return ephemeral;
+  }
 
   /** Danh sách bản ghi; SQL chỉ do code nội bộ định nghĩa. */
   public List<Map<String, Object>> rows(String sql, Object... args) {
@@ -77,8 +100,24 @@ public class Db {
     return jdbc.update(sql, args);
   }
 
+  /** Đọc phiên bản xác thực JWT trực tiếp từ cột NguoiDung.PhienBanXacThuc. */
+  public long authVersion(String userId) {
+    if (userId == null || userId.isBlank()) return 0L;
+    var list = rows("SELECT PhienBanXacThuc FROM NguoiDung WHERE MaNguoiDung=?", userId);
+    if (list.isEmpty()) return 0L;
+    Object v = list.getFirst().get("PhienBanXacThuc");
+    return v instanceof Number n ? n.longValue() : 0L;
+  }
+
+  /** Tăng PhienBanXacThuc trong MySQL và thu hồi toàn bộ refresh token trên Redis/RAM. */
+  public void bumpAuthVersion(String userId) {
+    if (userId == null || userId.isBlank()) return;
+    exec("UPDATE NguoiDung SET PhienBanXacThuc = PhienBanXacThuc + 1 WHERE MaNguoiDung=?", userId);
+    ephemeral.revokeUserTokens(userId);
+  }
+
   /**
-   * Sinh ID tự tăng tuần tự theo tiền tố và độ dài chuẩn ERD (VD: DC00000016, DH00000013).
+   * Sinh ID tự tăng tuần tự theo tiền tố và độ dài chuẩn ERD (VD: DC00000016, DH00000013, QT00000001).
    * Lấy max ID số hiện có từ database và đồng bộ atomic counter để chống trùng lặp đa luồng.
    */
   public String nextId(String prefix) {
@@ -94,7 +133,6 @@ public class Db {
 
   private long queryMaxId(String table, String column, String prefix) {
     try {
-      // Chỉ tìm các mã đúng định dạng prefix + số nguyên, loại trừ các mã UUID cũ nếu có
       String sql = String.format(
           "SELECT %s FROM %s WHERE %s REGEXP '^%s[0-9]+$' ORDER BY LENGTH(%s) DESC, %s DESC LIMIT 1",
           column, table, column, prefix, column, column);
@@ -113,7 +151,7 @@ public class Db {
     }
   }
 
-  /** ID tuần tự theo quy tắc ERD và dữ liệu mẫu yofaso_insert_data.sql. */
+  /** ID tuần tự theo quy tắc ERD 28 bảng. */
   public static String id(String prefix) {
     if (instance != null) {
       return instance.nextId(prefix);

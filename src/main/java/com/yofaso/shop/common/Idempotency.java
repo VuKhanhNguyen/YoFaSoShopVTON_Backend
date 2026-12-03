@@ -1,14 +1,17 @@
 package com.yofaso.shop.common;
 
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Fingerprint bền vững trước SQL; ID đơn/kho xác định và đối chiếu SQL khi retry. */
+/** Fingerprint trên Redis/EphemeralStore (TTL 24h); đối chiếu SQL khi retry. */
 @Service
 public class Idempotency {
+  private static final Duration IDEMPOTENCY_TTL = Duration.ofHours(24);
   private final Db db;
   private final JsonMapper json;
 
@@ -40,9 +43,8 @@ public class Idempotency {
     db.one("SELECT MaNguoiDung FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE", owner);
     String fingerprint = hash(json.writeValueAsString(payload));
     String identity = hash(owner + ":" + scope + ":" + key);
-    var rows = db.runtime().find("idempotency", r -> identity.equals(r.get("identity")));
-    if (!rows.isEmpty()) {
-      var r = rows.getFirst();
+    var r = db.ephemeral().get("idempotency", identity);
+    if (r != null) {
       Problem.require(
           fingerprint.equals(r.get("Fingerprint")),
           409,
@@ -62,25 +64,31 @@ public class Idempotency {
       if (scope.equals("INVENTORY_ADJUST")) {
         return db.count("SELECT COUNT(*) FROM BienDongKho WHERE MaBienDong=?", id) > 0 ? id : null;
       }
-      if (scope.equals("TRY_ON") && db.count("SELECT COUNT(*) FROM PhienThuDoAo WHERE MaPhienThuDo=?", id) == 0) return null;
-      final String resource = id;
-      if (Set.of("TRY_ON", "ANALYSIS").contains(scope) && db.runtime().find("operations", op -> resource.equals(op.get("OperationId"))).isEmpty()) return null;
+      if (scope.equals("TRY_ON") && db.count("SELECT COUNT(*) FROM PhienThuDoAo WHERE MaPhienThuDo=?", id) == 0) {
+        return null;
+      }
+      if (Set.of("TRY_ON", "ANALYSIS").contains(scope)
+          && db.count("SELECT COUNT(*) FROM TacVuAI WHERE MaTacVu=?", id) == 0) {
+        return null;
+      }
       return id;
     }
-    db.runtime().put("idempotency", identity, java.util.Map.of("identity", identity, "Fingerprint", fingerprint));
-    if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive())
+    db.ephemeral().put("idempotency", identity, Map.of("identity", identity, "Fingerprint", fingerprint), IDEMPOTENCY_TTL);
+    if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
       org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
           new org.springframework.transaction.support.TransactionSynchronization() {
-            @Override public void afterCompletion(int status) {
-              if (status == STATUS_ROLLED_BACK) db.runtime().remove("idempotency", identity);
+            @Override
+            public void afterCompletion(int status) {
+              if (status == STATUS_ROLLED_BACK) db.ephemeral().remove("idempotency", identity);
             }
           });
+    }
     return null;
   }
 
-  /** Gắn ID; retry phải đối chiếu tài nguyên SQL vì manifest không chung transaction MySQL. */
+  /** Gắn ID tài nguyên vào bản ghi idempotency trên Redis/EphemeralStore. */
   public void complete(String owner, String scope, String key, String id) {
-    db.runtime().patch("idempotency", hash(owner + ":" + scope + ":" + key), "ResourceId", id);
+    db.ephemeral().patch("idempotency", hash(owner + ":" + scope + ":" + key), IDEMPOTENCY_TTL, "ResourceId", id);
   }
 
   /**
@@ -89,15 +97,15 @@ public class Idempotency {
    */
   public String resourceId(String owner, String scope, String key, String prefix) {
     String identity = hash(owner + ":" + scope + ":" + key);
-    var rows = db.runtime().find("idempotency", r -> identity.equals(r.get("identity")));
-    if (!rows.isEmpty()) {
-      String resId = Db.text(rows.getFirst(), "ResourceId");
+    var r = db.ephemeral().get("idempotency", identity);
+    if (r != null) {
+      String resId = Db.text(r, "ResourceId");
       if (!resId.isEmpty()) {
         return resId;
       }
     }
     String next = db.nextId(prefix);
-    db.runtime().patch("idempotency", identity, "ResourceId", next);
+    db.ephemeral().patch("idempotency", identity, IDEMPOTENCY_TTL, "ResourceId", next);
     return next;
   }
 }

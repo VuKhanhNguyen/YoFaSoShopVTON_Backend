@@ -430,7 +430,7 @@ public class AiController {
     Problem.require(Set.of("upper_body","lower_body","dress").contains(result.get("vtonCategory")),502,"AI_RESPONSE_INVALID","Category không hợp lệ.");
     String subtype=Objects.toString(analyzed.getFirst().get("category"),"");
     Problem.require(!subtype.isBlank() && subtype.length()<=50,502,"AI_RESPONSE_INVALID","Thiếu subtype hợp lệ.");
-    var palette=analyzed.stream().map(v -> RuntimeState.row("sourceAssetId",v.get("sourceAssetId"),"colors",v.get("colors"))).toList();
+    var palette=analyzed.stream().map(v -> Db.row("sourceAssetId",v.get("sourceAssetId"),"colors",v.get("colors"))).toList();
     db.exec("UPDATE SanPham SET PhanLoaiVTON=?,TieuLoaiTrangPhuc=?,BangMauTrichXuat=?,DuongDanMatNaVungThayDo=? WHERE MaSanPham=?",
         result.get("vtonCategory"),subtype,json.writeValueAsString(palette),representative,product);
     db.audit(a.getName(), "ANALYSIS_APPROVE", id);

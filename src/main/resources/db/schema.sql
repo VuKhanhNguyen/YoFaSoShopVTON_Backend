@@ -24,6 +24,8 @@ CREATE TABLE NguoiDung (
     NgaySinh DATE NULL COMMENT 'Ngày sinh nhật để áp mã giảm giá tại quầy POS',
     GioiTinh ENUM('NAM', 'NU', 'KHAC') NOT NULL DEFAULT 'NU' COMMENT 'Giới tính',
     TrangThaiHoatDong ENUM('HOAT_DONG', 'KHOA_TAM_THOI') NOT NULL DEFAULT 'HOAT_DONG' COMMENT 'Trạng thái tài khoản',
+    PhienBanXacThuc INT NOT NULL DEFAULT 0 COMMENT 'Bộ đếm thu hồi JWT tức thì khi đổi mật khẩu/quyền/khóa tài khoản',
+    CauHinhThongBao JSON NULL DEFAULT NULL COMMENT 'Tùy chọn bật/tắt 6 nhóm thông báo (NULL = mặc định bật tất cả)',
     NgayTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm đăng ký',
     NgayCapNhat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Thời điểm cập nhật gần nhất',
     CONSTRAINT PK_NguoiDung PRIMARY KEY (MaNguoiDung),
@@ -82,7 +84,7 @@ CREATE TABLE SanPham (
     KieuDang ENUM('OM_SAT', 'SUONG_VUA', 'RONG_OVERSIZE') NOT NULL DEFAULT 'SUONG_VUA' COMMENT 'Form dáng phục vụ tính tỉ lệ',
     LoaiCapQuan ENUM('CAP_CAO', 'CAP_VUA', 'CAP_TRE', 'KHONG_AP_DUNG') NOT NULL DEFAULT 'KHONG_AP_DUNG' COMMENT 'Độ cao cạp quần/váy phục vụ hack dáng',
     ChieuDaiTrangPhuc ENUM('NGAN_TREN_GOI', 'LUNG_NGANG_GOI', 'MIDI_QUA_GOI', 'DAI_CHAM_GOT', 'AO_CROPTOP', 'AO_TIEU_CHUAN', 'AO_DANG_DAI') NOT NULL DEFAULT 'AO_TIEU_CHUAN' COMMENT 'Chiều dài phục vụ tỉ lệ 1/3-2/3',
-    LoaiHoaTiet ENUM('VAI_TRON', 'HOA_VAN_NHO', 'HOA_TO_BAN', 'KE_SOC_TAM', 'KE_CARO', 'IN_HINH') NOT NULL DEFAULT 'VAI_TRON' COMMENT 'Họa tiết vải phục vụ tính điểm hoa văn',
+    LoaiHoaTiet ENUM('VAI_TRON', 'HOA_TIET_NHO', 'HOA_TIET_LON', 'KE_SOC', 'KE_CARO', 'IN_HINH') NOT NULL DEFAULT 'VAI_TRON' COMMENT 'Họa tiết vải phục vụ tính điểm hoa văn',
   
     -- Siêu dữ liệu AI bóc tách tự động (Triệt tiêu bảng SieuDuLieuAI riêng):
     PhanLoaiVTON ENUM('upper_body', 'lower_body', 'dress') NOT NULL DEFAULT 'upper_body' COMMENT 'Vùng cơ thể điều phối router mô hình VTON',
@@ -140,6 +142,7 @@ CREATE TABLE PhienThuDoAo (
     MaPhienThuDo VARCHAR(30) NOT NULL COMMENT 'Mã phiên thử đồ duy nhất (VD: TD00000001) phục vụ quét QR tại quầy O2O',
     MaNguoiDung VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung (NULL nếu khách vãng lai thử tại quầy)',
     MaBienThe VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu BienTheSanPham được thử',
+    MaPhienGoc VARCHAR(30) NULL DEFAULT NULL COMMENT 'Khóa ngoại tự tham chiếu phiên thử đồ gốc khi phối nối tiếp nhiều món O2O',
     LoaiKhungAnhNguoi ENUM('FULL_BODY', 'HALF_BODY', 'THREE_QUARTER', 'KHONG_HOP_LE') NOT NULL COMMENT 'Khung ảnh người từ YOLO Pose',
     DuongDanAnhNguoiDung VARCHAR(255) NOT NULL COMMENT 'Đường dẫn ảnh chân dung gốc của khách',
     DuongDanAnhKetQuaVTON VARCHAR(255) NULL COMMENT 'Đường dẫn ảnh kết quả sau khi qua OOTDiffusion',
@@ -162,6 +165,7 @@ CREATE TABLE PhienThuDoAo (
     CONSTRAINT PK_PhienThuDoAo PRIMARY KEY (MaPhienThuDo),
     CONSTRAINT FK_PhienThuDoAo_NguoiDung FOREIGN KEY (MaNguoiDung) REFERENCES NguoiDung(MaNguoiDung) ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT FK_PhienThuDoAo_BienThe FOREIGN KEY (MaBienThe) REFERENCES BienTheSanPham(MaBienThe) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT FK_PhienThuDoAo_PhienGoc FOREIGN KEY (MaPhienGoc) REFERENCES PhienThuDoAo(MaPhienThuDo) ON DELETE SET NULL ON UPDATE CASCADE,
     CONSTRAINT CHK_PhienThuDoAo_Diem CHECK (DiemTongThe IS NULL OR (DiemTongThe BETWEEN 0 AND 100))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='Bảng phiên thử đồ ảo và bảng điểm thẩm mỹ phân rã';
 
@@ -238,6 +242,7 @@ CREATE TABLE DonHang (
     MaNguoiDung VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung (NULL nếu khách vãng lai mua tại quầy)',
     KenhBanHang ENUM('ONLINE_APP', 'TAI_QUAY_POS') NOT NULL COMMENT 'Kênh bán hàng xuất phát đơn',
     MaThuNgan VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung là Thu ngân lập đơn (NULL nếu online)',
+    MaCaLamViec VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu CaLamViecThuNgan gắn đơn POS vào đúng ca mở',
     MaNguoiGiaoHang VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung là Shipper nội bộ giao hàng',
     MaDiaChiGiaoHang VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu SoDiaChi (NULL nếu mua tại quầy)',
     TenNguoiNhan VARCHAR(100) NOT NULL COMMENT 'Họ tên người nhận hàng (hoặc tên khách tại quầy)',
@@ -249,7 +254,7 @@ CREATE TABLE DonHang (
     PhiVanChuyen DECIMAL(12, 2) NOT NULL DEFAULT 0.00 COMMENT 'Cước phí vận chuyển giao hàng tận nhà',
   
     -- Thanh toán tích hợp (Triệt tiêu bảng GiaoDichThanhToan riêng):
-    PhuongThucThanhToan ENUM('COD_TIEN_MAT_KHI_NHAN', 'VIETQR_CHUYEN_KHOAN_ONLINE', 'TIEN_MAT_TAI_QUAY', 'VIETQR_TAI_QUAY') NOT NULL COMMENT 'Phương thức thanh toán',
+    PhuongThucThanhToan ENUM('COD_TIEN_MAT_KHI_NHAN', 'COD_VIETQR_KHI_NHAN', 'VIETQR_CHUYEN_KHOAN_ONLINE', 'TIEN_MAT_TAI_QUAY', 'VIETQR_TAI_QUAY', 'DIEM_THUONG') NOT NULL COMMENT 'Phương thức thanh toán (gồm COD VietQR khi nhận và thanh toán 100% bằng điểm 0đ)',
     TrangThaiThanhToan ENUM('CHUA_THANH_TOAN', 'DA_THANH_TOAN', 'DA_HOAN_TIEN') NOT NULL DEFAULT 'CHUA_THANH_TOAN' COMMENT 'Trạng thái thanh toán',
     MaGiaoDichNgoai VARCHAR(100) NULL COMMENT 'Mã tham chiếu chuyển khoản ngân hàng (VietQR FT code)',
     ThoiGianThanhToan DATETIME NULL COMMENT 'Thời điểm ghi nhận tiền về',
@@ -262,6 +267,7 @@ CREATE TABLE DonHang (
     AnhBangChungGiaoHang VARCHAR(255) NULL COMMENT 'Khóa đối tượng ảnh bằng chứng giao hàng POD trên R2 private (VD: pod/DH00000026/pod-xxxx.png)',
   
     MaKhuyenMai VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu KhuyenMai đã dùng',
+    MaQuyetToan VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu QuyetToanCOD đang hiệu lực (NULL nếu chưa nộp hoặc bị TU_CHOI)',
     NgayTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm lập đơn hàng',
     NgayCapNhat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Thời điểm cập nhật đơn',
     CONSTRAINT PK_DonHang PRIMARY KEY (MaDonHang),
@@ -449,6 +455,113 @@ CREATE TABLE IF NOT EXISTS ThietBiThongBao (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='Bảng lưu thiết bị nhận thông báo đẩy cho ứng dụng di động và trình duyệt';
 
+-- Bảng 24: QuyetToanCOD (Phiếu quyết toán nộp tiền thu hộ COD của Nhân viên giao vận)
+CREATE TABLE IF NOT EXISTS QuyetToanCOD (
+    MaQuyetToan VARCHAR(20) NOT NULL COMMENT 'Mã phiếu quyết toán COD 8 chữ số (VD: QT00000001)',
+    MaNhanVienGiaoVan VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung là Nhân viên giao vận lập phiếu nộp tiền',
+    MaCaLamViec VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu CaLamViecThuNgan khi thu ngân nhận tiền mặt vào két',
+    TongTienNop DECIMAL(12, 2) NOT NULL COMMENT 'Snapshot kế toán bất biến tổng số tiền COD bàn giao tại thời điểm lập phiếu',
+    DanhSachDonHang JSON NOT NULL COMMENT 'Snapshot bất biến danh sách MaDonHang trong phiếu (VD: ["DH00000001"])',
+    PhuongThucNop ENUM('TIEN_MAT', 'CHUYEN_KHOAN') NOT NULL DEFAULT 'TIEN_MAT' COMMENT 'Hình thức bàn giao tiền COD',
+    MaGiaoDichChuyenKhoan VARCHAR(100) NULL DEFAULT NULL COMMENT 'Mã giao dịch ngân hàng nếu nộp chuyển khoản',
+    GhiChu VARCHAR(255) NULL DEFAULT NULL COMMENT 'Ghi chú của nhân viên giao vận hoặc thu ngân khi xác nhận',
+    TrangThai ENUM('CHO_THU_NGAN_XAC_NHAN', 'DA_QUYET_TOAN', 'TU_CHOI') NOT NULL DEFAULT 'CHO_THU_NGAN_XAC_NHAN' COMMENT 'Trạng thái duyệt phiếu quyết toán',
+    MaNguoiXuLy VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung (Thu ngân/Admin) đã xác nhận hoặc từ chối phiếu',
+    LyDoTuChoi VARCHAR(255) NULL DEFAULT NULL COMMENT 'Lý do từ chối phiếu (chỉ có giá trị khi TrangThai = TU_CHOI)',
+    ThoiGianXuLy DATETIME NULL DEFAULT NULL COMMENT 'Thời điểm xác nhận nhận đủ tiền hoặc thời điểm từ chối phiếu',
+    ThoiGianTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm nhân viên giao vận lập phiếu',
+    CONSTRAINT PK_QuyetToanCOD PRIMARY KEY (MaQuyetToan),
+    CONSTRAINT FK_QuyetToanCOD_NhanVienGiaoVan FOREIGN KEY (MaNhanVienGiaoVan) REFERENCES NguoiDung(MaNguoiDung) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT FK_QuyetToanCOD_CaLamViec FOREIGN KEY (MaCaLamViec) REFERENCES CaLamViecThuNgan(MaCaLamViec) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT FK_QuyetToanCOD_NguoiXuLy FOREIGN KEY (MaNguoiXuLy) REFERENCES NguoiDung(MaNguoiDung) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT CHK_QuyetToanCOD_TongTien CHECK (TongTienNop > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng quản lý phiếu quyết toán tiền thu hộ COD của nhân viên giao vận với thu ngân/chủ shop';
+
+-- Bảng 25: LichSuDiemThuong (Sổ cái giao dịch điểm thưởng 1-1 chuẩn ACID)
+CREATE TABLE IF NOT EXISTS LichSuDiemThuong (
+    MaGiaoDichDiem VARCHAR(20) NOT NULL COMMENT 'Mã giao dịch điểm thưởng (VD: GD00000001)',
+    MaNguoiDung VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung',
+    MaDonHang VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu DonHang phát sinh biến động điểm',
+    LoaiGiaoDich ENUM('CONG_MUA_HANG', 'DOI_GIAM_GIA', 'HOAN_DOI_DIEM', 'THU_HOI_CONG_DIEM') NOT NULL COMMENT 'Loại bút toán điểm thưởng',
+    SoDiemThayDoi INT NOT NULL COMMENT 'Số điểm thay đổi (+ khi cộng/hoàn, - khi đổi/thu hồi)',
+    SoDuSau INT NOT NULL COMMENT 'Số dư DiemTichLuy ngay sau giao dịch',
+    GhiChu VARCHAR(255) NULL DEFAULT NULL COMMENT 'Diễn giải giao dịch hiển thị cho khách hàng',
+    NgayTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm phát sinh giao dịch',
+    CONSTRAINT PK_LichSuDiemThuong PRIMARY KEY (MaGiaoDichDiem),
+    CONSTRAINT FK_LichSuDiemThuong_NguoiDung FOREIGN KEY (MaNguoiDung) REFERENCES NguoiDung(MaNguoiDung) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT FK_LichSuDiemThuong_DonHang FOREIGN KEY (MaDonHang) REFERENCES DonHang(MaDonHang) ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT CHK_LichSuDiemThuong_SoDuSau CHECK (SoDuSau >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng sổ cái lịch sử tích lũy, quy đổi, hoàn trả và thu hồi điểm thưởng';
+
+-- Bảng 26: KhoHangLoi (Quản lý tiếp nhận và chốt hướng xử lý hàng hoàn lỗi)
+CREATE TABLE IF NOT EXISTS KhoHangLoi (
+    MaHangLoi VARCHAR(20) NOT NULL COMMENT 'Mã bản ghi kho hàng lỗi (VD: HL00000001)',
+    MaDonHang VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu DonHang bị hoàn lỗi',
+    MaBienThe VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu BienTheSanPham bị lỗi',
+    SoLuong INT NOT NULL COMMENT 'Số lượng sản phẩm lỗi tiếp nhận',
+    TrangThaiXuLy ENUM('CHO_XU_LY_LOI', 'PHUC_HOI_TON_KHO', 'DA_THANH_LY', 'DA_XUAT_HUY') NOT NULL DEFAULT 'CHO_XU_LY_LOI' COMMENT 'Trạng thái xử lý cuối của món hàng lỗi',
+    SoTienThuHoi DECIMAL(12, 2) NOT NULL DEFAULT 0.00 COMMENT 'Số tiền thu hồi khi thanh lý',
+    GhiChu VARCHAR(255) NULL DEFAULT NULL COMMENT 'Ghi chú tiếp nhận hoặc kết quả xử lý của Chủ shop',
+    MaNguoiGhiNhan VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung tiếp nhận hàng hoàn lỗi',
+    MaNguoiXuLy VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung (Chủ shop) chốt xử lý cuối',
+    ThoiGianGhiNhan DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm nhập kho hàng lỗi',
+    ThoiGianXuLy DATETIME NULL DEFAULT NULL COMMENT 'Thời điểm hoàn tất xử lý',
+    CONSTRAINT PK_KhoHangLoi PRIMARY KEY (MaHangLoi),
+    CONSTRAINT UQ_KhoHangLoi_DonHang_BienThe UNIQUE (MaDonHang, MaBienThe),
+    CONSTRAINT FK_KhoHangLoi_DonHang FOREIGN KEY (MaDonHang) REFERENCES DonHang(MaDonHang) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT FK_KhoHangLoi_BienThe FOREIGN KEY (MaBienThe) REFERENCES BienTheSanPham(MaBienThe) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT FK_KhoHangLoi_NguoiGhiNhan FOREIGN KEY (MaNguoiGhiNhan) REFERENCES NguoiDung(MaNguoiDung) ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT FK_KhoHangLoi_NguoiXuLy FOREIGN KEY (MaNguoiXuLy) REFERENCES NguoiDung(MaNguoiDung) ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT CHK_KhoHangLoi_SoLuong CHECK (SoLuong > 0),
+    CONSTRAINT CHK_KhoHangLoi_ThuHoi CHECK (SoTienThuHoi >= 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng quản lý kho hàng hoàn lỗi chờ phục hồi tồn kho, thanh lý hoặc xuất hủy';
+
+-- Bảng 27: PhieuKiemKeKho (Phiếu đề xuất cân kho của thủ kho chờ Admin phê duyệt)
+CREATE TABLE IF NOT EXISTS PhieuKiemKeKho (
+    MaPhieuKiemKe VARCHAR(20) NOT NULL COMMENT 'Mã phiếu kiểm kê kho (VD: KK00000001)',
+    LyDoKiemKe VARCHAR(255) NOT NULL COMMENT 'Lý do hoặc tên đợt kiểm kê kho',
+    ChiTietKiemKe JSON NOT NULL COMMENT 'Danh sách dòng chênh lệch [{variantId, counted, book, revision}]',
+    TrangThai ENUM('CHO_DUYET', 'DA_DUYET', 'TU_CHOI') NOT NULL DEFAULT 'CHO_DUYET' COMMENT 'Trạng thái phê duyệt phiếu kiểm kê',
+    MaNguoiLap VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung lập phiếu kiểm kê',
+    MaNguoiDuyet VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung (Admin) duyệt hoặc từ chối phiếu',
+    ThoiGianTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm lập phiếu kiểm kê',
+    ThoiGianDuyet DATETIME NULL DEFAULT NULL COMMENT 'Thời điểm Admin duyệt hoặc từ chối phiếu',
+    CONSTRAINT PK_PhieuKiemKeKho PRIMARY KEY (MaPhieuKiemKe),
+    CONSTRAINT FK_PhieuKiemKeKho_NguoiLap FOREIGN KEY (MaNguoiLap) REFERENCES NguoiDung(MaNguoiDung) ON DELETE RESTRICT ON UPDATE CASCADE,
+    CONSTRAINT FK_PhieuKiemKeKho_NguoiDuyet FOREIGN KEY (MaNguoiDuyet) REFERENCES NguoiDung(MaNguoiDung) ON DELETE RESTRICT ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng quản lý phiếu kiểm kê kho chờ phê duyệt và lịch sử đối chiếu tồn kho';
+
+-- Bảng 28: TacVuAI (Hàng đợi tác vụ AI bất đồng bộ: Thử đồ VTON & Phân tích sản phẩm)
+CREATE TABLE IF NOT EXISTS TacVuAI (
+    MaTacVu VARCHAR(30) NOT NULL COMMENT 'Mã tác vụ AI (trùng TD00000001 cho VTON hoặc PA00000001 cho phân tích sản phẩm)',
+    MaNguoiDung VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung sở hữu tác vụ',
+    LoaiTacVu ENUM('TRY_ON', 'PRODUCT_ANALYSIS') NOT NULL COMMENT 'Loại tiến trình AI',
+    MaTaiNguyen VARCHAR(30) NOT NULL COMMENT 'Mã PhienThuDoAo (TD...) hoặc MaSanPham (SP...)',
+    DuLieuDauVao JSON NOT NULL COMMENT 'Payload gửi sang AI Service',
+    MaJobAI VARCHAR(64) NULL DEFAULT NULL COMMENT 'Job ID do Python AI Service cấp',
+    TrangThai ENUM('PENDING_SUBMIT', 'QUEUED', 'PROCESSING', 'RECONCILING', 'COMPLETED', 'FAILED', 'CANCELLED', 'SYNC_FAILED') NOT NULL DEFAULT 'PENDING_SUBMIT' COMMENT 'Trạng thái vòng đời tác vụ AI',
+    KetQua JSON NULL DEFAULT NULL COMMENT 'Kết quả JSON trả về từ AI Service',
+    LoiCuoi VARCHAR(255) NULL DEFAULT NULL COMMENT 'Mã hoặc thông báo lỗi gần nhất',
+    CoTheThuLai TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1: Cho phép thử lại trên giao diện, 0: Không',
+    MoPhong TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1: Kết quả chạy mock, 0: GPU thật',
+    LanThuLaiAnh INT NOT NULL DEFAULT 1 COMMENT 'Số phiên bản đổi ảnh người trên cùng phiên (Revision)',
+    SoLanThu INT NOT NULL DEFAULT 0 COMMENT 'Số lần retry đồng bộ mạng',
+    ThoiGianThuLaiTiep DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Mốc thời gian worker poll tiếp theo',
+    ThoiGianTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm tạo tác vụ',
+    CONSTRAINT PK_TacVuAI PRIMARY KEY (MaTacVu),
+    CONSTRAINT FK_TacVuAI_NguoiDung FOREIGN KEY (MaNguoiDung) REFERENCES NguoiDung(MaNguoiDung) ON DELETE CASCADE ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng hàng đợi tác vụ AI bền vững hỗ trợ poll FOR UPDATE SKIP LOCKED đa replica';
+
+-- Bổ sung ràng buộc khóa ngoại từ DonHang sang CaLamViecThuNgan & QuyetToanCOD (28 bảng)
+ALTER TABLE DonHang
+    ADD CONSTRAINT FK_DonHang_CaLamViec FOREIGN KEY (MaCaLamViec) REFERENCES CaLamViecThuNgan(MaCaLamViec) ON DELETE RESTRICT ON UPDATE CASCADE,
+    ADD CONSTRAINT FK_DonHang_QuyetToan FOREIGN KEY (MaQuyetToan) REFERENCES QuyetToanCOD(MaQuyetToan) ON DELETE SET NULL ON UPDATE CASCADE;
+
 -- -------------------------------------------------------------------------------------
 -- TỐI ƯU HÓA CHỈ MỤC TÌM KIẾM (INDEX CHO HIỆU NĂNG TRUY VẤN CAO)
 -- -------------------------------------------------------------------------------------
@@ -462,10 +575,14 @@ CREATE INDEX IDX_BienTheSanPham_TonKho ON BienTheSanPham(SoLuongTonKho);
 CREATE INDEX IDX_HinhAnhSanPham_SanPham_Mau ON HinhAnhSanPham(MaSanPham, MaMauSac);
 CREATE INDEX IDX_PhienThuDoAo_NguoiDung ON PhienThuDoAo(MaNguoiDung);
 CREATE INDEX IDX_PhienThuDoAo_TrangThai ON PhienThuDoAo(TrangThaiPhien);
+CREATE INDEX IDX_PhienThuDoAo_PhienGoc ON PhienThuDoAo(MaPhienGoc);
 CREATE INDEX IDX_GoiYPhoiDo_PhienThuDo ON GoiYPhoiDo(MaPhienThuDo);
 CREATE INDEX IDX_DonHang_NguoiDung ON DonHang(MaNguoiDung);
+CREATE INDEX IDX_DonHang_NguoiDung_TrangThai ON DonHang(MaNguoiDung, TrangThaiDonHang);
 CREATE INDEX IDX_DonHang_TrangThaiDonHang ON DonHang(TrangThaiDonHang);
 CREATE INDEX IDX_DonHang_NgayTao ON DonHang(NgayTao);
+CREATE INDEX IDX_DonHang_MaCaLamViec ON DonHang(MaCaLamViec);
+CREATE INDEX IDX_DonHang_MaQuyetToan ON DonHang(MaQuyetToan);
 CREATE INDEX IDX_ChiTietDonHang_PhienThuDo ON ChiTietDonHang(MaPhienThuDo);
 CREATE INDEX IDX_BienDongKho_BienThe ON BienDongKho(MaBienThe);
 CREATE INDEX IDX_BienDongKho_NgayThucHien ON BienDongKho(NgayThucHien);
@@ -478,6 +595,16 @@ CREATE INDEX IDX_TinNhanTrucTuyen_Kenh_DaDoc ON TinNhanTrucTuyen(KenhTroChuyen, 
 CREATE INDEX IDX_TinNhanTrucTuyen_PhienThuDo ON TinNhanTrucTuyen(MaPhienThuDo);
 CREATE INDEX IDX_LienKetDangNhap_NguoiDung ON LienKetDangNhap(MaNguoiDung);
 CREATE INDEX IDX_ThietBiThongBao_NguoiDung_HoatDong ON ThietBiThongBao(MaNguoiDung, TrangThaiHoatDong);
+CREATE INDEX IDX_QuyetToanCOD_NVGV_ThoiGian ON QuyetToanCOD(MaNhanVienGiaoVan, ThoiGianTao DESC);
+CREATE INDEX IDX_QuyetToanCOD_TrangThai_ThoiGian ON QuyetToanCOD(TrangThai, ThoiGianTao DESC);
+CREATE INDEX IDX_QuyetToanCOD_CaLamViec_TrangThai ON QuyetToanCOD(MaCaLamViec, TrangThai, PhuongThucNop);
+CREATE INDEX IDX_LichSuDiemThuong_NguoiDung_ThoiGian ON LichSuDiemThuong(MaNguoiDung, NgayTao DESC);
+CREATE INDEX IDX_LichSuDiemThuong_DonHang ON LichSuDiemThuong(MaDonHang);
+CREATE INDEX IDX_KhoHangLoi_TrangThai_ThoiGian ON KhoHangLoi(TrangThaiXuLy, ThoiGianGhiNhan DESC);
+CREATE INDEX IDX_PhieuKiemKeKho_TrangThai_ThoiGian ON PhieuKiemKeKho(TrangThai, ThoiGianTao DESC);
+CREATE INDEX IDX_TacVuAI_Poll ON TacVuAI(TrangThai, ThoiGianThuLaiTiep);
+CREATE INDEX IDX_TacVuAI_NguoiDung_TrangThai ON TacVuAI(MaNguoiDung, TrangThai);
+CREATE INDEX IDX_TacVuAI_TaiNguyen ON TacVuAI(MaTaiNguyen, LoaiTacVu);
 
 -- =====================================================================================
 
@@ -486,4 +613,5 @@ INSERT INTO VaiTro (MaVaiTro, TenVaiTro, TenHienThi, MoTa, NgayTao) VALUES
 ('VT002', 'ROLE_CUSTOMER', 'Khách hàng', 'Khách hàng mua sắm online, thử đồ ảo AI và đánh giá sản phẩm', '2026-01-01 00:00:00'),
 ('VT003', 'ROLE_STAFF_CASHIER', 'Nhân viên thu ngân', 'Bán lẻ tại quầy Web POS, tra cứu tích điểm và chốt kết ca', '2026-01-01 00:00:00'),
 ('VT004', 'ROLE_STAFF_WAREHOUSE', 'Nhân viên kho', 'Quản lý xuất nhập kho, nhặt hàng đóng gói và kiểm kê hàng hóa', '2026-01-01 00:00:00'),
-('VT005', 'ROLE_STAFF_SHIPPER', 'Nhân viên giao hàng', 'Tiếp nhận kiện hàng xuất kho, giao hàng, thu tiền COD và bàn giao hoàn', '2026-01-01 00:00:00');
+('VT005', 'ROLE_STAFF_SHIPPER', 'Nhân viên giao hàng', 'Tiếp nhận kiện hàng xuất kho, giao hàng, thu tiền COD và bàn giao hoàn', '2026-01-01 00:00:00'),
+('VT006', 'ROLE_WALK_IN_CUSTOMER', 'Khách vãng lai', 'Khách mua trực tiếp tại quầy được lưu họ tên và SĐT để tích và đổi điểm thưởng', '2026-01-01 00:00:00');

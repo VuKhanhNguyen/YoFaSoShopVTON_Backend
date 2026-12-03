@@ -19,8 +19,6 @@ class CatalogCrudServiceTest {
   @Test
   void catalogFilesShareFolderAndPreserveImagePositions(@org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
     var db = mock(Db.class);
-    var runtime = mock(com.yofaso.shop.common.RuntimeState.class);
-    when(db.runtime()).thenReturn(runtime);
     var storage = mock(com.yofaso.shop.ai.R2Storage.class);
     when(storage.createCatalogObject(anyString(), any())).thenReturn(true);
     var media = spy(new MediaService(directory.toString(), db, mock(com.yofaso.shop.ai.AiClient.class), storage, ""));
@@ -40,7 +38,6 @@ class CatalogCrudServiceTest {
   void recreatingProductReusesMatchingR2ObjectAndVersionsDifferentContent(
       @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory) throws Exception {
     var db = mock(Db.class);
-    when(db.runtime()).thenReturn(mock(com.yofaso.shop.common.RuntimeState.class));
     var storage = mock(com.yofaso.shop.ai.R2Storage.class);
     var media = spy(new MediaService(directory.toString(), db, mock(com.yofaso.shop.ai.AiClient.class), storage, ""));
     byte[] image = {1, 2, 3};

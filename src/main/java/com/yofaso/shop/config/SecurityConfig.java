@@ -150,13 +150,17 @@ public class SecurityConfig {
                                 jwt -> {
                                   var users =
                                       db.rows(
-                                          "SELECT TrangThaiHoatDong,MatKhau FROM NguoiDung"
+                                          "SELECT TrangThaiHoatDong,MatKhau,PhienBanXacThuc FROM NguoiDung"
                                               + " WHERE MaNguoiDung=?",
                                           jwt.getSubject());
                                   if (users.isEmpty()) throw new org.springframework.security.oauth2.core.OAuth2AuthenticationException("invalid_token");
                                   var user = users.getFirst();
+                                  long dbAuthVersion =
+                                      user.get("PhienBanXacThuc") instanceof Number n
+                                          ? n.longValue()
+                                          : 0L;
                                   if (!"HOAT_DONG".equals(user.get("TrangThaiHoatDong"))
-                                      || db.runtime().version(jwt.getSubject())
+                                      || dbAuthVersion
                                           != ((Number) jwt.getClaim("authVersion")).longValue()
                                       || !com.yofaso.shop.common.Idempotency.hash(Db.text(user,"MatKhau")).equals(jwt.getClaimAsString("credentialStamp")))
                                     throw new org.springframework.security.oauth2.core

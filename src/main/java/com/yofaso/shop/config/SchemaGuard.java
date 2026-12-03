@@ -15,9 +15,9 @@ public class SchemaGuard implements ApplicationRunner {
   private final JsonMapper json;
   public SchemaGuard(Db db, JsonMapper json) { this.db=db; this.json=json; }
   @Override @SuppressWarnings("unchecked") public void run(ApplicationArguments arguments) throws Exception {
-    Map<String,List<String>> expected;
+    var expected = new TreeMap<String, List<String>>(String.CASE_INSENSITIVE_ORDER);
     try(var input=new ClassPathResource("db/erd-columns.json").getInputStream()) {
-      expected=json.readValue(input,Map.class);
+      expected.putAll(json.readValue(input, Map.class));
     }
     var actual=new TreeMap<String,Set<String>>(String.CASE_INSENSITIVE_ORDER);
     for(var row:db.rows("SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()"))

@@ -184,7 +184,7 @@ class ActualAiIntegrationTest {
   Map<String, Object> await(String op, String owner) throws Exception {
     Map<String, Object> result = null;
     for (int i = 0; i < 60; i++) {
-      db.runtime().patch("operations", op,"NextAttemptAt",0L);
+      db.exec("UPDATE TacVuAI SET ThoiGianThuLaiTiep=CURRENT_TIMESTAMP WHERE MaTacVu=?", op);
       service.processDue();
       result = service.operation(op, owner);
       if (Set.of("COMPLETED", "FAILED", "SYNC_FAILED").contains(result.get("status"))) break;

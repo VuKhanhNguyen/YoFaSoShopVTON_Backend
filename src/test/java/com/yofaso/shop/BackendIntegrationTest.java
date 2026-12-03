@@ -682,7 +682,7 @@ class BackendIntegrationTest {
             .get("operationId"));
     call("GET", "/try-on/sessions/" + session, other, null, 404);
     ai.processDue();
-    db.runtime().patch("operations", session,"NextAttemptAt",0L);
+    db.exec("UPDATE TacVuAI SET ThoiGianThuLaiTiep=CURRENT_TIMESTAMP WHERE MaTacVu=?", session);
     ai.processDue();
     var result = call("GET", "/try-on/sessions/" + session, customer, null, 200);
     assertEquals("COMPLETED", result.get("status"));
@@ -709,7 +709,7 @@ class BackendIntegrationTest {
     call("GET", "/assets/" + saved.get("personAssetId") + "/content?thumbnail=true", other, null, 404);
     call("GET", "/assets/" + saved.get("personAssetId") + "/content", other, null, 404);
     call("GET", "/try-on/sessions/" + shopId, other, null, 404);
-    db.runtime().patch("operations", shopId, "StateName", "CANCELLED");
+    db.exec("UPDATE TacVuAI SET TrangThai='CANCELLED' WHERE MaTacVu=?", shopId);
   }
 
   /** Lỗi mạng giữ trạng thái đối soát, không báo GPU thất bại giả. */
@@ -740,7 +740,7 @@ class BackendIntegrationTest {
     assertEquals(
         "RECONCILING", call("GET", "/try-on/sessions/" + id, customer, null, 200).get("status"));
     call("POST", "/try-on/sessions/" + id + "/cancel", customer, Map.of(), 409);
-    db.runtime().patch("operations", id,"NextAttemptAt",0L);
+    db.exec("UPDATE TacVuAI SET ThoiGianThuLaiTiep=CURRENT_TIMESTAMP WHERE MaTacVu=?", id);
     ai.processDue();
     call("POST", "/try-on/sessions/" + id + "/cancel", customer, Map.of(), 200);
   }
@@ -948,12 +948,13 @@ class BackendIntegrationTest {
                     "category",
                     "short_sleeved_shirt","originalKey","catalog/products/test/img01-original.png",
                     "cutoutKey","catalog/products/test/img01-cutout.png","maskKey","catalog/products/test/img01-mask.png")));
-    db.runtime().put("operations",id,RuntimeState.row("OperationId",id,"OwnerId",adminId,
-      "KindName","PRODUCT_ANALYSIS","ResourceId",product,"Payload","{}","StateName","COMPLETED",
-      "ResultJson",json.writeValueAsString(result),"Simulated",true,"CreatedAt",0L));
+    db.exec(
+        "INSERT INTO TacVuAI(MaTacVu,MaNguoiDung,LoaiTacVu,MaTaiNguyen,DuLieuDauVao,TrangThai,KetQua,MoPhong)"
+            + " VALUES(?,?,'PRODUCT_ANALYSIS',?,'{}','COMPLETED',?,1)",
+        id, adminId, product, json.writeValueAsString(result));
     var body = Map.of("bindings", List.of(Map.of("variantId", variant, "sourceAssetId", source)));
     call("POST", "/admin/analyses/" + id + "/approve", admin, body, 409);
-    db.runtime().patch("operations", id,"Simulated",false);
+    db.exec("UPDATE TacVuAI SET MoPhong=0 WHERE MaTacVu=?", id);
     call("POST", "/admin/analyses/" + id + "/approve", admin, body, 200);
     call("POST", "/admin/products/" + product + "/publish", admin, Map.of(), 200);
     call("GET", "/catalog/products/" + product, null, null, 200);
@@ -1112,7 +1113,7 @@ class BackendIntegrationTest {
             .get("MaKhuyenMai")
             .toString();
     call("DELETE", "/admin/promotions/" + promotion, admin, null, 200);
-    String analysis = db.runtime().find("operations",r -> "PRODUCT_ANALYSIS".equals(r.get("KindName"))).getFirst().get("OperationId").toString();
+    String analysis = Db.text(db.one("SELECT MaTacVu FROM TacVuAI WHERE LoaiTacVu='PRODUCT_ANALYSIS' LIMIT 1"), "MaTacVu");
     call("GET", "/admin/analyses/" + analysis, admin, null, 200);
     call("GET", "/try-on/sessions", customer, null, 200);
     call(
@@ -1231,10 +1232,10 @@ class BackendIntegrationTest {
                 "analysis-http-test-key")
             .get("operationId")
             .toString();
-    db.runtime().patch("operations", analysis,"StateName","CANCELLED");
-    db.runtime().patch("operations", session,"StateName","SYNC_FAILED");
+    db.exec("UPDATE TacVuAI SET TrangThai='CANCELLED' WHERE MaTacVu=?", analysis);
+    db.exec("UPDATE TacVuAI SET TrangThai='SYNC_FAILED' WHERE MaTacVu=?", session);
     call("POST", "/try-on/sessions/" + session + "/retry", customer, Map.of(), 200);
-    db.runtime().patch("operations", session,"StateName","COMPLETED");
+    db.exec("UPDATE TacVuAI SET TrangThai='COMPLETED' WHERE MaTacVu=?", session);
     call("DELETE", "/admin/products/" + product, admin, null, 200);
     call("GET", "/catalog/products/" + product, null, null, 404);
   }
@@ -1278,10 +1279,10 @@ class BackendIntegrationTest {
     assertEquals(200, http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode());
     String adminId = Db.text(db.one("SELECT MaNguoiDung FROM NguoiDung WHERE TenDangNhap='admintest'"), "MaNguoiDung");
     String operationId = Db.id("PA");
-    db.runtime().put("operations", operationId, RuntimeState.row("OperationId", operationId,
-        "OwnerId", adminId, "ResourceId", id, "KindName", "PRODUCT_ANALYSIS",
-        "StateName", "QUEUED", "JobId", "catalogCancelled", "Payload", "{\"productAssetIds\":[]}",
-        "NextAttemptAt", 0L, "Attempts", 0, "CreatedAt", System.currentTimeMillis()));
+    db.exec(
+        "INSERT INTO TacVuAI(MaTacVu,MaNguoiDung,LoaiTacVu,MaTaiNguyen,DuLieuDauVao,MaJobAI,TrangThai,SoLanThu,ThoiGianThuLaiTiep)"
+            + " VALUES(?,?,'PRODUCT_ANALYSIS',?,'{\"productAssetIds\":[]}','catalogCancelled','QUEUED',0,CURRENT_TIMESTAMP)",
+        operationId, adminId, id);
     ai.processDue();
     assertEquals("CANCELLED", call("GET", path + "/analysis", admin, null, 200).get("status"));
     assertEquals("TAM_NGUNG", call("GET", path, admin, null, 200).get("status"));

@@ -32,7 +32,7 @@ public class StaffLookupController {
     String gender = (b.gender() != null && Set.of("NAM", "NU", "KHAC").contains(b.gender().toUpperCase(java.util.Locale.ROOT)))
         ? b.gender().toUpperCase(java.util.Locale.ROOT) : null;
     db.exec("UPDATE NguoiDung SET HoVaTen=?,Email=COALESCE(?,Email),SoDienThoai=COALESCE(?,SoDienThoai),GioiTinh=COALESCE(?,GioiTinh) WHERE MaNguoiDung=?",b.fullName(),email,b.phone(),gender,id);
-    db.runtime().bump(id);
+    db.bumpAuthVersion(id);
     db.audit(a.getName(),"USER_PROFILE",id);
     return user(id);
   }
@@ -124,7 +124,7 @@ public class StaffLookupController {
           ) AS productImageUrl,
           p.TrangThaiPhien AS status,COALESCE(p.DiemTongThe,0) AS total,
           p.DiemTiLeVocDang AS proportion,p.DiemHoaHopMauSac AS color,p.DiemCanBangHoaTiet AS pattern,
-          p.LoiNhanXet AS advice
+          p.LoiNhanXet AS advice,p.MaPhienGoc AS sourceSessionId
         FROM PhienThuDoAo p JOIN NguoiDung n ON n.MaNguoiDung=p.MaNguoiDung
           JOIN BienTheSanPham b ON b.MaBienThe=p.MaBienThe
           JOIN SanPham s ON s.MaSanPham=b.MaSanPham
@@ -133,8 +133,7 @@ public class StaffLookupController {
     var result = hasPhone
         ? db.one(baseSql + " AND n.SoDienThoai=?", id.trim(), phone.trim())
         : db.one(baseSql, id.trim());
-    var op = db.runtime().findById("operations", id.trim());
-    String sourceSessionId = op == null ? "" : Db.text(op, "SourceSessionId");
+    String sourceSessionId = Db.text(result, "sourceSessionId");
     if (!sourceSessionId.isBlank() && !sourceSessionId.equals(id.trim())) {
       var linked = db.rows("""
           SELECT p.MaPhienThuDo AS sessionId,p.MaBienThe AS variantId,s.MaSanPham AS productId,

@@ -3,8 +3,10 @@ package com.yofaso.shop.ai;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +15,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.HashSet;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import javax.imageio.ImageIO;
 
@@ -20,24 +23,98 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.yofaso.shop.common.Db;
+import com.yofaso.shop.common.EphemeralStore;
 import com.yofaso.shop.common.Idempotency;
+import com.yofaso.shop.common.InMemoryEphemeralStore;
 import com.yofaso.shop.common.Problem;
-import com.yofaso.shop.common.RuntimeState;
 
-/** Storage local private: ảnh PNG chuẩn hóa, metadata gốc được bỏ, không dùng tên upload. */
+/**
+ * Storage local private + Cloudflare R2: ảnh PNG chuẩn hóa, metadata gốc được bỏ.
+ * Danh bạ ảnh tạm staging & cache AI lưu trong Redis (EphemeralStore) kèm tên file nhúng owner/role/simulated
+ * để chống IDOR và giới hạn quota mà không cần bảng SQL kỹ thuật TepPhuongTien.
+ */
 @Service
 public class MediaService {
   private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MediaService.class);
+  private static final Duration MEDIA_TTL = Duration.ofDays(30);
+  private static final String NS_MEDIA = "media";
+  private static final String NS_AI_OWNER = "media_ai";
+  private static final String NS_AI_ROLE = "media_ai_role";
+  private static final Pattern UPLOAD_FILE_PATTERN =
+      Pattern.compile("^([a-f0-9]{32})__([A-Za-z0-9-]+)__(person|garment|reference|cutout|mask|result)__(0|1)\\.png$");
+  private static final Pattern SHOP_FILE_PATTERN =
+      Pattern.compile("^([a-f0-9]{32})__shop__([A-Za-z0-9-]+)__(female|male|female_upper|male_upper)\\.png$");
   private final Path root;
   private final Path cacheDir;
   private final Path chatDir;
   private final Path reviewDir;
   private final Path podDir;
   private final Db db;
+  private final EphemeralStore fallbackStore = new InMemoryEphemeralStore();
   private final AiClient ai;
   private final R2Storage r2;
   private final String catalogBase;
   private final java.net.http.HttpClient catalogHttp;
+
+  private EphemeralStore store() {
+    return (db != null && db.ephemeral() != null) ? db.ephemeral() : fallbackStore;
+  }
+
+  private static String safeOwnerToken(String owner) {
+    if (owner == null || owner.isBlank()) return "anon";
+    return owner.replaceAll("[^A-Za-z0-9-]", "-");
+  }
+
+  private static String deterministicShopModelId(String owner, String model) {
+    return UUID.nameUUIDFromBytes(("shop-model:" + owner + ":" + model).getBytes(StandardCharsets.UTF_8))
+        .toString()
+        .replace("-", "");
+  }
+
+  private long countOwnedLocalPersonFiles(String owner) {
+    String glob = "*__" + safeOwnerToken(owner) + "__person__*.png";
+    long total = 0;
+    try (var stream = Files.newDirectoryStream(root, glob)) {
+      for (Path p : stream) {
+        if (Files.isRegularFile(p)) total++;
+      }
+    } catch (IOException ignored) {}
+    return total;
+  }
+
+  private Map<String, Object> recoverFromDisk(String id) {
+    if (id == null || !id.matches("[a-f0-9]{32}")) return null;
+    try (var stream = Files.newDirectoryStream(root, id + "__*.png")) {
+      for (Path p : stream) {
+        if (!Files.isRegularFile(p)) continue;
+        String fileName = p.getFileName().toString();
+        var mUpload = UPLOAD_FILE_PATTERN.matcher(fileName);
+        if (mUpload.matches()) {
+          var row = Db.row(
+              "AssetId", id,
+              "OwnerId", mUpload.group(2),
+              "RoleName", mUpload.group(3),
+              "LocalFile", fileName,
+              "Simulated", "1".equals(mUpload.group(4)));
+          store().put(NS_MEDIA, id, row, MEDIA_TTL);
+          return row;
+        }
+        var mShop = SHOP_FILE_PATTERN.matcher(fileName);
+        if (mShop.matches()) {
+          var row = Db.row(
+              "AssetId", id,
+              "OwnerId", mShop.group(2),
+              "RoleName", "person",
+              "LocalFile", fileName,
+              "ShopModelId", mShop.group(3),
+              "Simulated", false);
+          store().put(NS_MEDIA, id, row, MEDIA_TTL);
+          return row;
+        }
+      }
+    } catch (IOException ignored) {}
+    return null;
+  }
 
   /** Chỉ thư mục cấu hình server được dùng để ghi file. */
   public MediaService(@Value("${app.storage-root}") String root, Db db, AiClient ai, R2Storage r2,
@@ -90,11 +167,7 @@ public class MediaService {
         "Ảnh rỗng hoặc vượt 60 MB.");
     if ("person".equals(role) && enforceQuota)
       Problem.require(
-          db.runtime().find("media", r -> owner.equals(r.get("OwnerId"))
-              && "person".equals(r.get("RoleName"))
-              && r.get("ShopModelId") == null
-              && r.get("R2Key") == null).size()
-              < 100,
+          countOwnedLocalPersonFiles(owner) < 100,
           429,
           "ASSET_QUOTA",
           "Đã đạt giới hạn 100 ảnh người dùng cho tài khoản.");
@@ -120,10 +193,20 @@ public class MediaService {
         w = image.getWidth();
         h = image.getHeight();
         String id = UUID.randomUUID().toString().replace("-", "");
-        Path path = root.resolve(id + ".png");
+        String localFile = id + "__" + safeOwnerToken(owner) + "__" + role + "__" + (simulated ? "1" : "0") + ".png";
+        Path path = root.resolve(localFile);
         ImageIO.write(image, "png", path.toFile());
         try {
-          db.runtime().put("media", id, RuntimeState.row("AssetId",id,"OwnerId",owner,"RoleName",role,"LocalFile",id + ".png","Simulated",simulated));
+          store().put(
+              NS_MEDIA,
+              id,
+              Db.row(
+                  "AssetId", id,
+                  "OwnerId", owner,
+                  "RoleName", role,
+                  "LocalFile", localFile,
+                  "Simulated", simulated),
+              MEDIA_TTL);
         } catch (RuntimeException e) {
           Files.deleteIfExists(path);
           throw e;
@@ -144,24 +227,46 @@ public class MediaService {
 
   synchronized String shopPerson(String owner, String model) {
     Problem.require(Set.of("female", "male", "female_upper", "male_upper").contains(model), 422, "SHOP_MODEL_INVALID", "Mẫu shop không hợp lệ.");
-    var existing = db.runtime().find("media", row -> owner.equals(row.get("OwnerId"))
-        && "person".equals(row.get("RoleName")) && model.equals(row.get("ShopModelId")));
+    String id = deterministicShopModelId(owner, model);
+    String localFile = id + "__shop__" + safeOwnerToken(owner) + "__" + model + ".png";
+    Path existingFile = root.resolve(localFile);
     try (var input = new org.springframework.core.io.ClassPathResource("vton-models/" + model + ".png").getInputStream()) {
       byte[] bytes = input.readAllBytes();
-      for (var row : existing) {
-        String existingId = Db.text(row, "AssetId");
-        Path existingFile = root.resolve(existingId + ".png");
-        if (!Files.exists(existingFile)) continue;
-        // ImageIO nén lại PNG nên kích thước file lưu khác bytes.length ảnh gốc; so theo SourceBytes để tránh tạo bản trùng mỗi lượt thử đồ.
-        Object recorded = row.get("SourceBytes");
+      var cached = findMediaById(id);
+      if (Files.isRegularFile(existingFile) && cached != null) {
+        Object recorded = cached.get("SourceBytes");
         if ((recorded instanceof Number n && n.longValue() == bytes.length)
             || (recorded == null && Files.size(existingFile) > 0)) {
-          if (recorded == null) db.runtime().patch("media", existingId, "SourceBytes", bytes.length);
-          return existingId;
+          if (recorded == null) {
+            store().patch(NS_MEDIA, id, MEDIA_TTL, "SourceBytes", bytes.length, "ShopModelId", model);
+          }
+          return id;
         }
       }
-      String id = Db.text(saveInternal(owner, "person", bytes, false, false), "assetId");
-      db.runtime().patch("media", id, "ShopModelId", model, "SourceBytes", bytes.length);
+      try (var stream = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+        var readers = ImageIO.getImageReaders(stream);
+        Problem.require(readers.hasNext(), 415, "IMAGE_INVALID", "Ảnh mẫu shop không hợp lệ.");
+        var reader = readers.next();
+        try {
+          reader.setInput(stream, true, true);
+          var image = ImageOrientation.apply(reader.read(0), ImageOrientation.read(bytes));
+          ImageIO.write(image, "png", existingFile.toFile());
+        } finally {
+          reader.dispose();
+        }
+      }
+      store().put(
+          NS_MEDIA,
+          id,
+          Db.row(
+              "AssetId", id,
+              "OwnerId", owner,
+              "RoleName", "person",
+              "LocalFile", localFile,
+              "ShopModelId", model,
+              "SourceBytes", bytes.length,
+              "Simulated", false),
+          MEDIA_TTL);
       return id;
     } catch (IOException e) {
       throw new Problem(503, "SHOP_MODEL_UNAVAILABLE", "Ảnh mẫu shop chưa sẵn sàng.");
@@ -169,7 +274,17 @@ public class MediaService {
   }
 
   public void registerR2Asset(String owner, String key, String role, String localFile) {
-    db.runtime().put("media", key, RuntimeState.row("AssetId", key, "OwnerId", owner, "RoleName", role, "LocalFile", localFile, "R2Key", key));
+    store().put(
+        NS_MEDIA,
+        key,
+        Db.row(
+            "AssetId", key,
+            "OwnerId", owner,
+            "RoleName", role,
+            "LocalFile", localFile,
+            "R2Key", key,
+            "Simulated", false),
+        MEDIA_TTL);
   }
 
   public boolean isR2Configured() {
@@ -180,9 +295,62 @@ public class MediaService {
     if (r2 != null) r2.upload(key, bytes);
   }
 
+  Map<String, Object> findMediaById(String id) {
+    if (id == null || id.isBlank()) return null;
+    var row = store().get(NS_MEDIA, id);
+    if (row == null) row = recoverFromDisk(id);
+    return row == null ? null : normalizeMediaRow(row);
+  }
+
+  Map<String, Object> getMediaOrThrow(String id) {
+    var row = findMediaById(id);
+    Problem.require(row != null, 404, "NOT_FOUND", "Không tìm thấy ảnh.");
+    return row;
+  }
+
+  Map<String, Object> findByAiAssetId(String aiAssetId, String owner) {
+    var idx = store().get(NS_AI_OWNER, owner + ":" + aiAssetId);
+    if (idx != null) {
+      var row = findMediaById(Db.text(idx, "AssetId"));
+      if (row != null && owner.equals(row.get("OwnerId"))) return row;
+    }
+    Problem.require(false, 404, "NOT_FOUND", "Không tìm thấy ảnh nguồn AI.");
+    return null;
+  }
+
+  void updateAiAssetId(String id, String remoteId) {
+    var row = findMediaById(id);
+    store().patch(NS_MEDIA, id, MEDIA_TTL, "AiAssetId", remoteId);
+    if (row != null && remoteId != null && !remoteId.isBlank()) {
+      String owner = Db.text(row, "OwnerId");
+      String role = Db.text(row, "RoleName");
+      store().put(NS_AI_OWNER, owner + ":" + remoteId, Db.row("AssetId", id), MEDIA_TTL);
+      if (!role.isBlank()) {
+        store().put(NS_AI_ROLE, owner + ":" + role + ":" + remoteId, Db.row("AssetId", id), MEDIA_TTL);
+      }
+    }
+  }
+
+  void updateSourceSessionId(String id, String sessionId) {
+    store().patch(NS_MEDIA, id, MEDIA_TTL, "SourceSessionId", sessionId);
+  }
+
+  private void updateCatalogKey(String id, String catalogKey) {
+    if (findMediaById(id) != null) {
+      store().patch(NS_MEDIA, id, MEDIA_TTL, "CatalogKey", catalogKey);
+    }
+  }
+
+  private static Map<String, Object> normalizeMediaRow(Map<String, Object> source) {
+    var row = new LinkedHashMap<>(source);
+    Object sim = row.get("Simulated");
+    row.put("Simulated", Boolean.TRUE.equals(sim) || (sim instanceof Number n && n.intValue() != 0));
+    return row;
+  }
+
   String readableAsset(String id, String owner) {
     if (id == null || id.isBlank()) return null;
-    var row = db.runtime().findById("media", id);
+    var row = findMediaById(id);
     if (row != null && owner.equals(row.get("OwnerId"))) return id;
     if (id.startsWith("tryon/")) {
       long count = db.count(
@@ -194,12 +362,12 @@ public class MediaService {
   }
 
   String shopModelId(String id) {
-    var row = db.runtime().findById("media", id);
+    var row = findMediaById(id);
     return row == null ? "" : Db.text(row, "ShopModelId");
   }
 
   String sourceSessionId(String id) {
-    var row = db.runtime().findById("media", id);
+    var row = findMediaById(id);
     return row == null ? "" : Db.text(row, "SourceSessionId");
   }
 
@@ -229,14 +397,14 @@ public class MediaService {
   }
 
   private Map<String,Object> ownedRecord(String id, String owner) {
-    var row = db.runtime().get("media", id);
+    var row = findMediaById(id);
     if (row != null && owner.equals(row.get("OwnerId"))) return row;
     if (id != null && id.startsWith("tryon/")) {
       var sessionRows = db.rows(
           "SELECT MaNguoiDung FROM PhienThuDoAo WHERE (DuongDanAnhNguoiDung=? OR DuongDanAnhKetQuaVTON=?) AND MaNguoiDung=?",
           id, id, owner);
       if (!sessionRows.isEmpty()) {
-        return RuntimeState.row("AssetId", id, "OwnerId", owner, "RoleName", id.contains("--result") ? "result" : "person");
+        return Db.row("AssetId", id, "OwnerId", owner, "RoleName", id.contains("--result") ? "result" : "person", "Simulated", false);
       }
     }
     Problem.require(false,404,"NOT_FOUND","Không tìm thấy ảnh.");
@@ -245,7 +413,7 @@ public class MediaService {
 
   /** Đọc file từ filename do server tạo, không từ đường dẫn client truyền. */
   public byte[] bytes(String id) {
-    var row = db.runtime().findById("media", id);
+    var row = findMediaById(id);
     Path p = null;
     if (row != null && !row.isEmpty() && !Db.text(row, "LocalFile").isBlank()) {
       p = root.resolve(Db.text(row, "LocalFile")).normalize();
@@ -319,7 +487,7 @@ public class MediaService {
 
   /** Upload ảnh đã lưu sang AI một lần rồi lưu mapping ID bền vững; tự upload lại nếu AI server mới trả 404. */
   public String remote(String id) {
-    var row = db.runtime().get("media", id);
+    var row = getMediaOrThrow(id);
     String remote = Db.text(row, "AiAssetId");
     if (!remote.isEmpty()) {
       try {
@@ -337,7 +505,7 @@ public class MediaService {
         "ASSET_ROLE_INVALID",
         "Ảnh kết quả không được dùng sai vai trò.");
     remote = AiClient.id(Objects.toString(ai.upload(bytes(id), role).get("assetId"), ""));
-    db.runtime().patch("media", id, "AiAssetId", remote);
+    updateAiAssetId(id, remote);
     return remote;
   }
 
@@ -498,16 +666,18 @@ public class MediaService {
 
   /** Lưu bản kết quả trên BE để không phụ thuộc TTL asset của AI. */
   public String importResult(String owner, String role, String remote, boolean simulated) {
-    var old =
-        db.runtime().find("media", r -> owner.equals(r.get("OwnerId")) && remote.equals(r.get("AiAssetId")) && role.equals(r.get("RoleName")));
-    for (var cached : old) {
-      String file = Db.text(cached, "LocalFile");
-      if (!file.isBlank() && Files.isRegularFile(root.resolve(file)))
-        return Db.text(cached, "AssetId");
+    var idx = store().get(NS_AI_ROLE, owner + ":" + role + ":" + remote);
+    if (idx != null) {
+      String cachedId = Db.text(idx, "AssetId");
+      var cached = findMediaById(cachedId);
+      if (cached != null) {
+        String file = Db.text(cached, "LocalFile");
+        if (!file.isBlank() && Files.isRegularFile(root.resolve(file))) return cachedId;
+      }
     }
     var asset = save(owner, role, ai.download(remote), simulated);
     String id = asset.get("assetId").toString();
-    db.runtime().patch("media", id, "AiAssetId", remote);
+    updateAiAssetId(id, remote);
     return id;
   }
 
@@ -552,16 +722,8 @@ public class MediaService {
     Problem.require(product != null && product.matches("[A-Za-z0-9_-]{1,100}"),
         422,"PRODUCT_ID_INVALID","Mã sản phẩm/analysis không hợp lệ.");
     String prefix = role.equals("mask") || role.equals("reference") ? "catalog-processing/products/" + product + "/" : "catalog/products/" + product + "/";
-    String fileCode = role.equals("reference")
-        ? String.format("--ref%02d--v01--reference.png", position)
-        : role.equals("reference_original")
-            ? String.format("--ref%02d--v01--original.png", position)
-            : String.format("--img%02d--v01--%s.png", position, role);
     byte[] data = bytes(asset);
-    String digest = Idempotency.hash(java.util.Base64.getEncoder().encodeToString(data));
-    String slot = prefix + product + fileCode;
-    var versions = db.runtime().find("catalog", row -> slot.equals(row.get("Slot")));
-    int version = versions.stream().mapToInt(row -> ((Number) row.get("Version")).intValue()).max().orElse(0);
+    int version = 0;
     String roleSuffix = role.equals("reference_original") ? "original" : role;
     String imagePrefix = prefix + product + String.format(role.startsWith("reference") ? "--ref%02d--v" : "--img%02d--v", position);
     String suffix = "--" + roleSuffix + ".png";
@@ -573,7 +735,7 @@ public class MediaService {
       if (match.matches()) {
         if (r2.catalogObjectMatches(key, data)) {
           saveToCache(key, data);
-          db.runtime().patch("media", asset, "CatalogKey", key);
+          updateCatalogKey(asset, key);
           return key;
         }
         version = Math.max(version, Integer.parseInt(match.group(1)));
@@ -587,10 +749,8 @@ public class MediaService {
     String key = imagePrefix + String.format("%02d", version) + suffix;
     Problem.require(r2.createCatalogObject(key, data) || r2.catalogObjectMatches(key, data),
         409, "CATALOG_IMAGE_WRITE_CONFLICT", "Ảnh đang được đồng bộ. Hãy thử lưu lại.");
-    db.runtime().put("catalog", Idempotency.hash(key),
-        Map.of("Slot", slot, "Key", key, "Digest", digest, "Version", version));
     saveToCache(key, data);
-    db.runtime().patch("media", asset, "CatalogKey", key);
+    updateCatalogKey(asset, key);
     return key;
   }
 
@@ -598,6 +758,7 @@ public class MediaService {
   @org.springframework.transaction.annotation.Transactional
   public synchronized void delete(String id, String owner) {
     var row = owned(id, owner);
+    String likePattern = "%" + id + "%";
     Problem.require(
         db.count(
                     "SELECT COUNT(*) FROM PhienThuDoAo WHERE DuongDanAnhNguoiDung=? OR"
@@ -611,14 +772,25 @@ public class MediaService {
                     id,
                     id)
                 == 0
-            && db.runtime().find("operations", r -> Db.text(r,"Payload").contains(id) || Db.text(r,"ResultJson").contains(id)).size()
+            && db.count(
+                    "SELECT COUNT(*) FROM TacVuAI WHERE CAST(DuLieuDauVao AS CHAR) LIKE ?"
+                        + " OR CAST(KetQua AS CHAR) LIKE ?",
+                    likePattern,
+                    likePattern)
                 == 0,
         409,
         "ASSET_IN_USE",
         "Ảnh còn được dùng bởi phiên thử đồ, catalog hoặc job.");
     try {
-      Files.deleteIfExists(root.resolve(Db.text(row, "LocalFile")));
-      db.runtime().remove("media", id);
+      String localFile = Db.text(row, "LocalFile");
+      if (!localFile.isBlank()) Files.deleteIfExists(root.resolve(localFile));
+      store().remove(NS_MEDIA, id);
+      String aiAssetId = Db.text(row, "AiAssetId");
+      if (!aiAssetId.isBlank()) {
+        store().remove(NS_AI_OWNER, owner + ":" + aiAssetId);
+        String role = Db.text(row, "RoleName");
+        if (!role.isBlank()) store().remove(NS_AI_ROLE, owner + ":" + role + ":" + aiAssetId);
+      }
     } catch (IOException e) {
       throw new Problem(503, "STORAGE_UNAVAILABLE", "Chưa xóa được file ảnh.");
     }

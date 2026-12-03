@@ -113,24 +113,64 @@ public class AuthController {
     return auth.me(a.getName());
   }
 
-  /** Cập nhật tên/email/SĐT của mình; không có field đổi role. */
+  /** Lịch sử biến động điểm tích lũy phân trang từ sổ cái LichSuDiemThuong. */
+  @GetMapping("/me/loyalty-history")
+  public Map<String, Object> loyaltyHistory(
+      Authentication a,
+      @RequestParam(defaultValue = "0") int page,
+      @RequestParam(defaultValue = "20") int size) {
+    int offset = Db.offset(page, size);
+    var user = db.one("SELECT DiemTichLuy, HangThanhVien FROM NguoiDung WHERE MaNguoiDung=?", a.getName());
+    int currentPoints = ((Number) user.getOrDefault("DiemTichLuy", 0)).intValue();
+    long total = db.count("SELECT COUNT(*) FROM LichSuDiemThuong WHERE MaNguoiDung=?", a.getName());
+    var items =
+        db.rows(
+            "SELECT MaGiaoDichDiem AS id, MaDonHang AS orderId, LoaiGiaoDich AS type,"
+                + " SoDiemThayDoi AS pointsDelta, SoDuSau AS balanceAfter, GhiChu AS note,"
+                + " NgayTao AS createdAt FROM LichSuDiemThuong WHERE MaNguoiDung=?"
+                + " ORDER BY NgayTao DESC, MaGiaoDichDiem DESC LIMIT ? OFFSET ?",
+            a.getName(),
+            size,
+            offset);
+    return Db.row(
+        "items", items,
+        "total", total,
+        "page", page,
+        "size", size,
+        "currentPoints", currentPoints,
+        "tierPoints", com.yofaso.shop.order.OrderService.computeTierPoints(db, a.getName(), currentPoints),
+        "membership", Db.text(user, "HangThanhVien"));
+  }
+
+  /** Cập nhật tên/email/SĐT của mình; khóa sửa NgaySinh lần 2 và tự hợp nhất khách vãng lai VT006 khi trùng SĐT. */
   @PatchMapping("/me")
   @Transactional
   public Map<String, Object> profile(Authentication a, @Valid @RequestBody Profile b) {
-    String email=AccountEmail.reserve(db,b.email(),a.getName());
-    String previous=Db.text(db.one("SELECT Email FROM NguoiDung WHERE MaNguoiDung=?",a.getName()),"Email");
+    String email = AccountEmail.reserve(db, b.email(), a.getName());
+    var existing =
+        db.one("SELECT Email, NgaySinh FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE", a.getName());
+    String previous = Db.text(existing, "Email");
     // Chỉ yêu cầu mật khẩu hiện tại khi THAY ĐỔI email đã có; tài khoản Facebook chưa có email được phép bổ sung lần đầu.
-    if(email!=null && !previous.isBlank() && !email.equalsIgnoreCase(previous.trim())) auth.confirmPassword(a.getName(),b.currentPassword());
+    if (email != null && !previous.isBlank() && !email.equalsIgnoreCase(previous.trim()))
+      auth.confirmPassword(a.getName(), b.currentPassword());
+
+    LocalDate existingDob = parseLocalDate(existing.get("NgaySinh"));
+    if (existingDob != null && b.dateOfBirth() != null && !existingDob.equals(b.dateOfBirth())) {
+      throw new Problem(
+          422,
+          "BIRTHDAY_LOCKED",
+          "Ngày sinh chỉ được thiết lập một lần duy nhất để đảm bảo công bằng ưu đãi sinh nhật.");
+    }
+
     String cleanPhone = (b.phone() == null || b.phone().isBlank()) ? null : b.phone().trim();
     if (cleanPhone != null) {
-      long dupPhone = db.count(
-          "SELECT COUNT(*) FROM NguoiDung WHERE SoDienThoai=? AND MaNguoiDung<>?",
-          cleanPhone,
-          a.getName());
-      Problem.require(dupPhone == 0, 409, "PHONE_IN_USE", "Số điện thoại này đã được sử dụng bởi tài khoản khác.");
+      auth.mergeWalkInStubForPhone(a.getName(), cleanPhone, true);
     }
-    String gender = (b.gender() != null && Set.of("NAM", "NU", "KHAC").contains(b.gender().toUpperCase(Locale.ROOT)))
-        ? b.gender().toUpperCase(Locale.ROOT) : null;
+    String gender =
+        (b.gender() != null
+                && Set.of("NAM", "NU", "KHAC").contains(b.gender().toUpperCase(Locale.ROOT)))
+            ? b.gender().toUpperCase(Locale.ROOT)
+            : null;
     db.exec(
         "UPDATE NguoiDung SET HoVaTen=?,Email=COALESCE(?,Email),SoDienThoai=COALESCE(?,SoDienThoai),NgaySinh=COALESCE(?,NgaySinh),GioiTinh=COALESCE(?,GioiTinh) WHERE"
             + " MaNguoiDung=?",
@@ -141,6 +181,15 @@ public class AuthController {
         gender,
         a.getName());
     return auth.me(a.getName());
+  }
+
+  private static LocalDate parseLocalDate(Object raw) {
+    if (raw == null) return null;
+    if (raw instanceof LocalDate ld) return ld;
+    if (raw instanceof java.sql.Date sd) return sd.toLocalDate();
+    String text = raw.toString().trim();
+    if (text.isEmpty()) return null;
+    return LocalDate.parse(text.length() > 10 ? text.substring(0, 10) : text);
   }
 
   /** Xem ảnh đại diện của người dùng theo ID (ưu tiên R2 private, fallback ảnh cũ ở -catalog). */
@@ -256,12 +305,21 @@ public class AuthController {
         address.ward(),
         address.city(),
         b.defaultAddress());
-    // Nếu tài khoản social chưa có SoDienThoai và SĐT giao hàng chưa thuộc tài khoản nào khác -> tự đồng bộ
+    // Nếu tài khoản social chưa có SoDienThoai -> tự hợp nhất khách vãng lai VT006 (nếu trùng) và đồng bộ SĐT
     if (Db.text(userRow, "SoDienThoai").isBlank() && b.phone() != null && !b.phone().isBlank()) {
       String cleanPhone = b.phone().trim();
-      long used = db.count("SELECT COUNT(*) FROM NguoiDung WHERE SoDienThoai=? AND MaNguoiDung<>?", cleanPhone, a.getName());
-      if (used == 0) {
-        db.exec("UPDATE NguoiDung SET SoDienThoai=? WHERE MaNguoiDung=? AND SoDienThoai IS NULL", cleanPhone, a.getName());
+      if (auth.mergeWalkInStubForPhone(a.getName(), cleanPhone, false)) {
+        long used =
+            db.count(
+                "SELECT COUNT(*) FROM NguoiDung WHERE SoDienThoai=? AND MaNguoiDung<>?",
+                cleanPhone,
+                a.getName());
+        if (used == 0) {
+          db.exec(
+              "UPDATE NguoiDung SET SoDienThoai=? WHERE MaNguoiDung=? AND SoDienThoai IS NULL",
+              cleanPhone,
+              a.getName());
+        }
       }
     }
     return Map.of("addressId", id);

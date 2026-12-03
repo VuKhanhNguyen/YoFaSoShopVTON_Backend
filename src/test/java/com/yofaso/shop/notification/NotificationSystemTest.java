@@ -7,7 +7,6 @@ import static org.mockito.Mockito.*;
 import com.sun.net.httpserver.HttpServer;
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Problem;
-import com.yofaso.shop.common.RuntimeState;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.http.HttpClient;
@@ -76,17 +75,20 @@ class NotificationSystemTest {
   @Test
   void pushServiceExpoBatchBearerSanitizeAndDeviceNotRegistered() throws Exception {
     AtomicReference<String> authHeader = new AtomicReference<>();
-    AtomicReference<String> receivedBody = new AtomicReference<>();
+    List<String> receivedBodies = Collections.synchronizedList(new ArrayList<>());
     HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/push/send",
         exchange -> {
           authHeader.set(exchange.getRequestHeaders().getFirst("Authorization"));
-          receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+          String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+          receivedBodies.add(body);
           byte[] resp =
-              ("{\"data\":[{\"status\":\"ok\",\"id\":\"t1\"},"
-                      + "{\"status\":\"error\",\"message\":\"Not registered\",\"details\":{\"error\":\"DeviceNotRegistered\"}}]}")
-                  .getBytes(StandardCharsets.UTF_8);
+              body.contains("dead-token-222")
+                  ? ("{\"data\":[{\"status\":\"ok\",\"id\":\"t1\"},"
+                          + "{\"status\":\"error\",\"message\":\"Not registered\",\"details\":{\"error\":\"DeviceNotRegistered\"}}]}")
+                      .getBytes(StandardCharsets.UTF_8)
+                  : ("{\"data\":[{\"status\":\"ok\",\"id\":\"t-ios\"}]}").getBytes(StandardCharsets.UTF_8);
           exchange.getResponseHeaders().add("Content-Type", "application/json");
           exchange.sendResponseHeaders(200, resp.length);
           try (OutputStream os = exchange.getResponseBody()) {
@@ -98,11 +100,13 @@ class NotificationSystemTest {
       Db db = mock(Db.class);
       String liveToken = "ExponentPushToken[live-token-111]";
       String deadToken = "ExponentPushToken[dead-token-222]";
+      String iosToken = "ExponentPushToken[ios-token-333]";
       when(db.rows(contains("FROM ThietBiThongBao"), eq("ND00000005")))
           .thenReturn(
               List.of(
                   Map.of("MaThietBi", "DT00000001", "NenTang", "ANDROID", "DiaChiNhanThongBao", liveToken),
-                  Map.of("MaThietBi", "DT00000002", "NenTang", "ANDROID", "DiaChiNhanThongBao", deadToken)));
+                  Map.of("MaThietBi", "DT00000002", "NenTang", "ANDROID", "DiaChiNhanThongBao", deadToken),
+                  Map.of("MaThietBi", "DT00000003", "NenTang", "IOS", "DiaChiNhanThongBao", iosToken)));
 
       String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/push/send";
       PushNotificationService service =
@@ -120,12 +124,20 @@ class NotificationSystemTest {
           Map.of());
 
       assertEquals("Bearer secret-expo-token", authHeader.get());
-      assertNotNull(receivedBody.get());
-      assertTrue(receivedBody.get().contains("\"channelId\":\"orders\""));
-      assertTrue(receivedBody.get().contains("\"badge\":3"));
+      assertEquals(2, receivedBodies.size(), "Phải tách thành 2 batch riêng: ANDROID (không badge) và IOS (có badge)");
+      String androidPayload = receivedBodies.stream().filter(b -> b.contains("live-token-111")).findFirst().orElseThrow();
+      String iosPayload = receivedBodies.stream().filter(b -> b.contains("ios-token-333")).findFirst().orElseThrow();
+
+      // Android: dùng channel orders_v2, có ttl 86400, KHÔNG gửi badge (tránh HONOR/MagicOS thu gọn "Thông báo N")
+      assertTrue(androidPayload.contains("\"channelId\":\"orders_v2\""));
+      assertTrue(androidPayload.contains("\"ttl\":86400"));
+      assertFalse(androidPayload.contains("\"badge\""));
+      // iOS: dùng channel orders_v2 và CÓ gửi badge
+      assertTrue(iosPayload.contains("\"channelId\":\"orders_v2\""));
+      assertTrue(iosPayload.contains("\"badge\":3"));
       // SĐT trên banner màn hình khóa phải được ẩn
-      assertFalse(receivedBody.get().contains("0912345678"));
-      assertTrue(receivedBody.get().contains("[SĐT đã ẩn]"));
+      assertFalse(androidPayload.contains("0912345678"));
+      assertTrue(androidPayload.contains("[SĐT đã ẩn]"));
 
       // Token dead phải tự động bị vô hiệu hóa, token live không bị động tới
       verify(db).exec(contains("SET TrangThaiHoatDong=0"), eq(deadToken));
@@ -214,18 +226,17 @@ class NotificationSystemTest {
   @Test
   void notificationServiceDeviceRegistrationPreferencesLowStockDedupeAndBroadcast() {
     Db db = mock(Db.class);
-    RuntimeState runtime = mock(RuntimeState.class);
-    when(db.runtime()).thenReturn(runtime);
-    Map<String, Map<String, Object>> store = new HashMap<>();
-    when(runtime.get(eq("notificationprefs"), anyString()))
-        .thenAnswer(inv -> store.getOrDefault(inv.getArgument(1), Map.of()));
-    doAnswer(
-            inv -> {
-              store.put(inv.getArgument(1), inv.getArgument(2));
-              return null;
-            })
-        .when(runtime)
-        .put(eq("notificationprefs"), anyString(), anyMap());
+    Map<String, String> prefColumnStore = new HashMap<>();
+    when(db.rows(contains("SELECT CauHinhThongBao FROM NguoiDung"), anyString()))
+        .thenAnswer(inv -> {
+          String raw = prefColumnStore.get(inv.getArgument(1));
+          return raw == null ? List.of() : List.of(Map.of("CauHinhThongBao", raw));
+        });
+    when(db.exec(contains("UPDATE NguoiDung SET CauHinhThongBao=?"), anyString(), anyString()))
+        .thenAnswer(inv -> {
+          prefColumnStore.put(inv.getArgument(2), inv.getArgument(1));
+          return 1;
+        });
 
     NotificationStreamService stream = new NotificationStreamService(json);
     PushNotificationService push = mock(PushNotificationService.class);

@@ -2,6 +2,7 @@ package com.yofaso.shop.ai;
 
 import com.yofaso.shop.common.*;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -9,11 +10,21 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Manifest trên volume và polling một Backend; MySQL chỉ giữ trạng thái nghiệp vụ ERD. */
+/** Hàng đợi tác vụ AI bền vững trên bảng TacVuAI (MySQL), tiến độ thời gian thực lưu Redis/EphemeralStore. */
 @Service
 public class AiService {
+  private static final Duration PROGRESS_TTL = Duration.ofMinutes(15);
+  private static final String OP_SELECT =
+      "SELECT MaTacVu AS OperationId,MaNguoiDung AS OwnerId,LoaiTacVu AS KindName,"
+          + "MaTaiNguyen AS ResourceId,DuLieuDauVao AS Payload,MaJobAI AS JobId,"
+          + "TrangThai AS StateName,KetQua AS ResultJson,LoiCuoi AS LastError,"
+          + "CoTheThuLai AS Retryable,MoPhong AS Simulated,LanThuLaiAnh AS Revision,"
+          + "SoLanThu AS Attempts,ThoiGianThuLaiTiep AS NextAttemptAt,ThoiGianTao AS CreatedAt"
+          + " FROM TacVuAI";
+
   private final Db db;
   private final AiClient ai;
   private final MediaService media;
@@ -21,9 +32,10 @@ public class AiService {
   private final Idempotency keys;
   private final com.yofaso.shop.scoring.ScoringService scoring;
   private final com.yofaso.shop.notification.NotificationService notifications;
+  private final TransactionTemplate tx;
   private final boolean enabled;
 
-  /** Tương thích kiểm thử không dùng scoring/notification. */
+  /** Tương thích kiểm thử không dùng scoring/notification/transactionTemplate. */
   public AiService(
       Db db,
       AiClient ai,
@@ -31,7 +43,20 @@ public class AiService {
       JsonMapper json,
       Idempotency keys,
       boolean enabled) {
-    this(db, ai, media, json, keys, null, null, enabled);
+    this(db, ai, media, json, keys, null, null, null, enabled);
+  }
+
+  /** Tương thích kiểm thử cũ truyền scoring/notification nhưng không truyền TransactionTemplate. */
+  public AiService(
+      Db db,
+      AiClient ai,
+      MediaService media,
+      JsonMapper json,
+      Idempotency keys,
+      com.yofaso.shop.scoring.ScoringService scoring,
+      com.yofaso.shop.notification.NotificationService notifications,
+      boolean enabled) {
+    this(db, ai, media, json, keys, scoring, notifications, null, enabled);
   }
 
   /** Không load model trong JVM; mọi inference chạy trong FastAPI/worker. */
@@ -44,6 +69,7 @@ public class AiService {
       Idempotency keys,
       com.yofaso.shop.scoring.ScoringService scoring,
       com.yofaso.shop.notification.NotificationService notifications,
+      @Autowired(required = false) TransactionTemplate tx,
       @Value("${app.ai.enabled}") boolean enabled) {
     this.db = db;
     this.ai = ai;
@@ -52,6 +78,7 @@ public class AiService {
     this.keys = keys;
     this.scoring = scoring;
     this.notifications = notifications;
+    this.tx = tx;
     this.enabled = enabled;
   }
 
@@ -83,7 +110,10 @@ public class AiService {
                 + " AND h.DuongDanAnhBocNen IS NOT NULL ORDER BY h.LaAnhDaiDien DESC,h.ThuTuHienThi,h.MaHinhAnh LIMIT 1",
             b.variantId());
     Problem.require(
-        db.runtime().find("operations", r -> owner.equals(r.get("OwnerId")) && Set.of("PENDING_SUBMIT","QUEUED","PROCESSING","RECONCILING","SYNC_FAILED").contains(r.get("StateName"))).size()
+        db.count(
+                "SELECT COUNT(*) FROM TacVuAI WHERE MaNguoiDung=?"
+                    + " AND TrangThai IN ('PENDING_SUBMIT','QUEUED','PROCESSING','RECONCILING','SYNC_FAILED')",
+                owner)
             < 3,
         429,
         "TRY_ON_LIMIT",
@@ -92,12 +122,13 @@ public class AiService {
     String personId = b.shopModelId() == null ? b.personAssetId() : media.shopPerson(owner, b.shopModelId());
     db.exec(
         "INSERT INTO"
-            + " PhienThuDoAo(MaPhienThuDo,MaNguoiDung,MaBienThe,LoaiKhungAnhNguoi,DuongDanAnhNguoiDung)"
-            + " VALUES(?,?,?,'KHONG_HOP_LE',?)",
+            + " PhienThuDoAo(MaPhienThuDo,MaNguoiDung,MaBienThe,LoaiKhungAnhNguoi,DuongDanAnhNguoiDung,MaPhienGoc)"
+            + " VALUES(?,?,?,'KHONG_HOP_LE',?,?)",
         session,
         owner,
         b.variantId(),
-        personId);
+        personId,
+        sourceSessionId.isBlank() ? null : sourceSessionId);
     // Auto-advance matching AI outfit suggestions from CHUA_XEM -> DA_THU_THEM when customer tries the suggested variant
     db.exec(
         "UPDATE GoiYPhoiDo SET TrangThaiTuongTac='DA_THU_THEM'"
@@ -127,9 +158,6 @@ public class AiService {
     payload.put("steps", b.steps());
     payload.put("samples", b.samples());
     insert(session, owner, "TRY_ON", session, payload);
-    if (!sourceSessionId.isBlank()) {
-      db.runtime().patch("operations", session, "SourceSessionId", sourceSessionId);
-    }
     keys.complete(owner, "TRY_ON", key, session);
     return operation(session, owner);
   }
@@ -154,7 +182,10 @@ public class AiService {
           "ASSET_ROLE_INVALID",
           "Ảnh mẫu cần role reference.");
     Problem.require(
-        db.runtime().find("operations", r -> product.equals(r.get("ResourceId")) && Set.of("PENDING_SUBMIT","QUEUED","PROCESSING","RECONCILING","SYNC_FAILED").contains(r.get("StateName"))).size()
+        db.count(
+                "SELECT COUNT(*) FROM TacVuAI WHERE MaTaiNguyen=?"
+                    + " AND TrangThai IN ('PENDING_SUBMIT','QUEUED','PROCESSING','RECONCILING','SYNC_FAILED')",
+                product)
             == 0,
         409,
         "ANALYSIS_ACTIVE",
@@ -171,17 +202,31 @@ public class AiService {
     return operation(id, owner);
   }
 
-  /** Ghi manifest trước khi gọi mạng; rollback SQL gỡ operation, poll đối chiếu nghiệp vụ. */
+  /** Ghi bản ghi TacVuAI trong cùng giao dịch SQL (tự rollback nếu giao dịch tạo phiên/phân tích thất bại). */
   private void insert(String id, String owner, String kind, String resource, Object payload) {
-    db.runtime().put("operations", id, RuntimeState.row("OperationId",id,"OwnerId",owner,"KindName",kind,"ResourceId",resource,"Payload",json.writeValueAsString(payload),"StateName","PENDING_SUBMIT","Attempts",0,"CreatedAt",System.currentTimeMillis(),"NextAttemptAt",0L,"Simulated",true,"AwaitingCommit",org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()));
-    if(org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive())
-      org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-        new org.springframework.transaction.support.TransactionSynchronization() {
-          @Override public void afterCompletion(int status) {
-            if (status == STATUS_COMMITTED) db.runtime().patch("operations", id, "AwaitingCommit", false);
-            else db.runtime().remove("operations", id);
-          }
-        });
+    db.exec(
+        "INSERT INTO TacVuAI(MaTacVu,MaNguoiDung,LoaiTacVu,MaTaiNguyen,DuLieuDauVao,"
+            + "TrangThai,MoPhong,LanThuLaiAnh,SoLanThu,ThoiGianThuLaiTiep)"
+            + " VALUES(?,?,?,?,?,'PENDING_SUBMIT',1,1,0,CURRENT_TIMESTAMP)",
+        id,
+        owner,
+        kind,
+        resource,
+        json.writeValueAsString(payload));
+  }
+
+  private Map<String, Object> findOpById(String id) {
+    var rows = db.rows(OP_SELECT + " WHERE MaTacVu=?", id);
+    return rows.isEmpty() ? null : normalizeOpRow(rows.getFirst());
+  }
+
+  private static Map<String, Object> normalizeOpRow(Map<String, Object> source) {
+    var row = new LinkedHashMap<>(source);
+    Object sim = row.get("Simulated");
+    row.put("Simulated", Boolean.TRUE.equals(sim) || (sim instanceof Number n && n.intValue() != 0));
+    Object ret = row.get("Retryable");
+    row.put("Retryable", Boolean.TRUE.equals(ret) || (ret instanceof Number n && n.intValue() != 0));
+    return row;
   }
 
   /** Snapshot riêng của owner, ẩn payload/secret và giữ cờ simulated. */
@@ -213,6 +258,7 @@ public class AiService {
         ) AS productImageUrl,
         t.TrangThaiPhien AS status,
         t.DuongDanAnhNguoiDung AS personAssetId,t.DuongDanAnhKetQuaVTON AS resultAssetId,
+        t.MaPhienGoc AS sourceSessionId,
         t.ThongBaoLoi AS error,t.ThoiGianKhoiTao AS createdAt,t.DiemTongThe AS score,
         t.LoiNhanXet AS advice,t.DiemTiLeVocDang AS proportionScore,
         t.DiemHoaHopMauSac AS colorScore,t.DiemCanBangHoaTiet AS patternScore,
@@ -275,15 +321,23 @@ public class AiService {
     row.put("personAssetId", personId);
     row.put("resultAssetId", media.readableAsset(Db.text(row, "resultAssetId"), owner));
     row.put("shopModelId", personId == null ? null : media.shopModelId(personId));
-    var op = db.runtime().findById("operations", id);
+    var op = findOpById(id);
     if (op != null && owner.equals(op.get("OwnerId"))) {
+      var liveProgress = db.ephemeral().get("ai_progress", id);
       row.put("operationId", id);
       row.put("resourceId", id);
       row.put("kind", "TRY_ON");
       row.put("status", op.get("StateName"));
-      row.put("progress", op.get("Progress") instanceof Number n ? n.intValue() : ("COMPLETED".equals(op.get("StateName")) ? 100 : 0));
-      if (op.get("Stage") != null) row.put("stage", op.get("Stage"));
-      if (op.get("StageMessage") != null) row.put("stageMessage", op.get("StageMessage"));
+      int progress =
+          liveProgress != null && liveProgress.get("progress") instanceof Number n
+              ? n.intValue()
+              : ("COMPLETED".equals(op.get("StateName")) ? 100 : 0);
+      row.put("progress", progress);
+      if (liveProgress != null && liveProgress.get("stage") != null)
+        row.put("stage", liveProgress.get("stage"));
+      else if ("COMPLETED".equals(op.get("StateName"))) row.put("stage", "COMPLETED");
+      if (liveProgress != null && liveProgress.get("stageMessage") != null)
+        row.put("stageMessage", liveProgress.get("stageMessage"));
       row.put("jobId", op.get("JobId"));
       row.put("retryable", Boolean.TRUE.equals(op.get("Retryable")));
       row.put("simulated", "COMPLETED".equals(op.get("StateName")) && Boolean.TRUE.equals(op.get("Simulated")));
@@ -293,7 +347,7 @@ public class AiService {
       row.put("progress", 100);
       row.put("stage", "COMPLETED");
     }
-    String sourceSessionId = op != null ? Db.text(op, "SourceSessionId") : "";
+    String sourceSessionId = Db.text(row, "sourceSessionId");
     if (sourceSessionId.isBlank() && personId != null) {
       sourceSessionId = media.sourceSessionId(personId);
     }
@@ -325,37 +379,90 @@ public class AiService {
 
   public Map<String, Object> latestAnalysis(String product, String owner) {
     db.one("SELECT MaSanPham FROM SanPham WHERE MaSanPham=?", product);
-    return db.runtime().find("operations", op -> product.equals(op.get("ResourceId"))
-            && owner.equals(op.get("OwnerId")) && "PRODUCT_ANALYSIS".equals(op.get("KindName")))
-        .stream().max(Comparator.comparingLong(op -> ((Number) op.get("CreatedAt")).longValue()))
-        .map(op -> operation(Db.text(op, "OperationId"), owner)).orElseGet(Map::of);
+    var rows =
+        db.rows(
+            "SELECT MaTacVu FROM TacVuAI WHERE MaTaiNguyen=? AND MaNguoiDung=?"
+                + " AND LoaiTacVu='PRODUCT_ANALYSIS' ORDER BY ThoiGianTao DESC, MaTacVu DESC LIMIT 1",
+            product,
+            owner);
+    return rows.isEmpty() ? Map.of() : operation(Db.text(rows.getFirst(), "MaTacVu"), owner);
   }
 
-  private Map<String,Object> ownedOperation(String id, String owner) {
-    var row = db.runtime().get("operations", id);
-    Problem.require(owner.equals(row.get("OwnerId")),404,"NOT_FOUND","Không tìm thấy tác vụ.");
+  private Map<String, Object> ownedOperation(String id, String owner) {
+    var row = findOpById(id);
+    Problem.require(
+        row != null && owner.equals(row.get("OwnerId")),
+        404,
+        "NOT_FOUND",
+        "Không tìm thấy tác vụ.");
     return row;
   }
-  private Map<String,Object> publicOperation(String id, String owner) {
+
+  private Map<String, Object> publicOperation(String id, String owner) {
     var r = ownedOperation(id, owner);
-    return RuntimeState.row("operationId",id,"kind",r.get("KindName"),"resourceId",r.get("ResourceId"),
-      "jobId",r.get("JobId"),"status",r.get("StateName"),"simulated",r.get("Simulated"),
-      "error",r.get("LastError"),"result",r.get("ResultJson"),"createdAt",r.get("CreatedAt"));
+    return Db.row(
+        "operationId", id,
+        "kind", r.get("KindName"),
+        "resourceId", r.get("ResourceId"),
+        "jobId", r.get("JobId"),
+        "status", r.get("StateName"),
+        "simulated", r.get("Simulated"),
+        "error", r.get("LastError"),
+        "result", r.get("ResultJson"),
+        "createdAt", r.get("CreatedAt"));
   }
 
-  /** Poll có retry/backoff tối đa; chưa phải scheduler phân tán nhiều Backend replica. */
+  /** Poll phân tán an toàn đa replica nhờ SELECT ... FOR UPDATE SKIP LOCKED trên TacVuAI. */
   @Scheduled(fixedDelayString = "${app.ai.poll-ms:1000}")
   public void tick() {
     if (enabled) processDue();
   }
 
-  /** Một nhịp xử lý có khóa trong JVM, dùng chung scheduler và test điều khiển thời gian. */
+  /** Dọn payload/kết quả JSON nặng của các tác vụ AI đã kết thúc quá 30 ngày lúc 03:30 hằng ngày. */
+  @Scheduled(cron = "0 30 3 * * *")
+  public int purgeOldAiPayloads() {
+    try {
+      return db.exec(
+          "UPDATE TacVuAI SET DuLieuDauVao=JSON_OBJECT(), KetQua=NULL"
+              + " WHERE TrangThai IN ('COMPLETED','FAILED','CANCELLED')"
+              + " AND ThoiGianTao < DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 30 DAY)"
+              + " AND (KetQua IS NOT NULL OR JSON_LENGTH(DuLieuDauVao) > 0)");
+    } catch (Exception e) {
+      return 0;
+    }
+  }
+
+  private List<Map<String, Object>> claimDueOperations() {
+    String selectSql =
+        OP_SELECT
+            + " WHERE TrangThai IN ('PENDING_SUBMIT','QUEUED','PROCESSING','RECONCILING')"
+            + " AND ThoiGianThuLaiTiep <= CURRENT_TIMESTAMP"
+            + " ORDER BY ThoiGianThuLaiTiep ASC LIMIT 5 FOR UPDATE SKIP LOCKED";
+    if (tx != null) {
+      var claimed =
+          tx.execute(
+              status -> {
+                var rows = db.rows(selectSql).stream().map(AiService::normalizeOpRow).toList();
+                for (var op : rows) {
+                  db.exec(
+                      "UPDATE TacVuAI SET ThoiGianThuLaiTiep=DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 60 SECOND)"
+                          + " WHERE MaTacVu=?",
+                      op.get("OperationId"));
+                }
+                return rows;
+              });
+      return claimed == null ? List.of() : claimed;
+    }
+    return db.rows(selectSql).stream().map(AiService::normalizeOpRow).toList();
+  }
+
+  /** Một nhịp xử lý tác vụ đến hạn, dùng chung scheduler và test điều khiển thời gian. */
   public synchronized void processDue() {
-    for (var op :
-        db.runtime().find("operations", r -> Set.of("PENDING_SUBMIT","QUEUED","PROCESSING","RECONCILING").contains(r.get("StateName")) && ((Number)r.get("NextAttemptAt")).longValue() <= System.currentTimeMillis()).stream().limit(5).toList()) {
+    for (var op : claimDueOperations()) {
       try {
-        if ("TRY_ON".equals(op.get("KindName")) && db.count("SELECT COUNT(*) FROM PhienThuDoAo WHERE MaPhienThuDo=?",op.get("ResourceId"))==0) continue;
-        if ("PRODUCT_ANALYSIS".equals(op.get("KindName")) && Boolean.TRUE.equals(op.get("AwaitingCommit"))) continue;
+        if ("TRY_ON".equals(op.get("KindName"))
+            && db.count("SELECT COUNT(*) FROM PhienThuDoAo WHERE MaPhienThuDo=?", op.get("ResourceId"))
+                == 0) continue;
         process(op);
       } catch (Problem e) {
         failure(op, e);
@@ -413,7 +520,7 @@ public class AiService {
         "AI_RESPONSE_INVALID",
         "Trạng thái AI không hợp lệ.");
     job = AiClient.id(Objects.toString(remote.get("jobId"), ""));
-    db.runtime().patch("operations", id, "JobId", job);
+    db.exec("UPDATE TacVuAI SET MaJobAI=? WHERE MaTacVu=?", job, id);
     boolean simulated = Boolean.TRUE.equals(remote.get("simulated"));
     Object result = remote.get("result");
     if (status.equals("COMPLETED")) {
@@ -474,12 +581,16 @@ public class AiService {
               media.uploadR2(personKey, personBytes);
               media.uploadR2(resultKey, resultBytes);
             }
-            var personMedia = db.runtime().get("media", personAssetId);
+            var personMedia = media.findMediaById(personAssetId);
             String personLocal = personMedia != null && !Db.text(personMedia, "LocalFile").isBlank()
                 ? Db.text(personMedia, "LocalFile")
                 : personAssetId + ".png";
+            var resultMedia = media.findMediaById(local);
+            String resultLocal = resultMedia != null && !Db.text(resultMedia, "LocalFile").isBlank()
+                ? Db.text(resultMedia, "LocalFile")
+                : local + ".png";
             media.registerR2Asset(owner, personKey, "person", personLocal);
-            media.registerR2Asset(owner, resultKey, "result", local + ".png");
+            media.registerR2Asset(owner, resultKey, "result", resultLocal);
             db.exec(
                 "UPDATE PhienThuDoAo SET"
                     + " TrangThaiPhien='THANH_CONG',DuongDanAnhNguoiDung=?,DuongDanAnhKetQuaVTON=?,ThongBaoLoi=NULL,ThoiGianHoanTat=CURRENT_TIMESTAMP,ThoiGianXuLy=?"
@@ -499,10 +610,10 @@ public class AiService {
           }
           try {
             if (scoring != null) {
-              var sessionRow = db.one("SELECT MaBienThe,DiemTongThe FROM PhienThuDoAo WHERE MaPhienThuDo=?", id);
+              var sessionRow = db.one("SELECT MaBienThe,DiemTongThe,MaPhienGoc FROM PhienThuDoAo WHERE MaPhienThuDo=?", id);
               String sku = Db.text(sessionRow, "MaBienThe");
               String vtonCat = Objects.toString(payload.get("vtonCategory"), "");
-              String sourceSessionId = Db.text(op, "SourceSessionId");
+              String sourceSessionId = Db.text(sessionRow, "MaPhienGoc");
               if ("dress".equals(vtonCat) && sessionRow.get("DiemTongThe") == null) {
                 var eval = scoring.enhanceStylistEvaluation(
                     scoring.evaluate(sku, null, false), sku, null, false, resultBytes);
@@ -579,8 +690,7 @@ public class AiService {
         var analyzed = (List<Map<String,Object>>) converted.get("variants");
         for (var item : analyzed) {
           String source = item.get("sourceAssetId").toString();
-          var sourceRow =
-              db.runtime().find("media", r -> source.equals(r.get("AiAssetId")) && owner.equals(r.get("OwnerId"))).getFirst();
+          var sourceRow = media.findByAiAssetId(source, owner);
           item.put("sourceAssetId", sourceRow.get("AssetId"));
           for (String type : List.of("cutout", "mask")) {
             var asset = (Map<String, Object>) item.get(type);
@@ -600,7 +710,7 @@ public class AiService {
           String storageCode = media.catalogStorageCode(op.get("ResourceId").toString());
           for (int index=0;index<analyzed.size();index++) {
             var item=analyzed.get(index);
-            String sourceKey = Db.text(db.runtime().get("media", item.get("sourceAssetId").toString()), "CatalogKey");
+            String sourceKey = Db.text(media.getMediaOrThrow(item.get("sourceAssetId").toString()), "CatalogKey");
             var sourcePosition = java.util.regex.Pattern.compile("--img([0-9]+)--").matcher(sourceKey);
             int position = sourcePosition.find() ? Integer.parseInt(sourcePosition.group(1)) : index + 1;
             item.put("sourceKey", sourceKey);
@@ -650,15 +760,29 @@ public class AiService {
     int progress = remote.get("progress") instanceof Number n ? n.intValue() : ("COMPLETED".equals(status) ? 100 : 0);
     Object stage = remote.get("stage");
     Object stageMessage = remote.get("stageMessage");
-    long nextPoll = Instant.now().plusSeconds(status.equals("PROCESSING") ? 1 : 3).toEpochMilli();
-    db.runtime().patch("operations", id, "StateName", status, "Progress", progress, "Stage", stage, "StageMessage", stageMessage, "Simulated", simulated, "ResultJson", result == null ? null : json.writeValueAsString(result), "LastError", remote.get("error") == null ? null : Objects.toString(errorCode, "AI_JOB_FAILED"), "Retryable", retryable, "Attempts", 0, "NextAttemptAt", nextPoll);
+    Timestamp nextPoll = Timestamp.from(Instant.now().plusSeconds(status.equals("PROCESSING") ? 1 : 3));
+    String lastError = remote.get("error") == null ? null : Objects.toString(errorCode, "AI_JOB_FAILED");
+    db.exec(
+        "UPDATE TacVuAI SET TrangThai=?,MoPhong=?,KetQua=?,LoiCuoi=?,CoTheThuLai=?,SoLanThu=0,ThoiGianThuLaiTiep=? WHERE MaTacVu=?",
+        status,
+        simulated ? 1 : 0,
+        result == null ? null : json.writeValueAsString(result),
+        lastError,
+        retryable ? 1 : 0,
+        nextPoll,
+        id);
+    db.ephemeral()
+        .put(
+            "ai_progress",
+            id,
+            Db.row("progress", progress, "stage", stage, "stageMessage", stageMessage),
+            PROGRESS_TTL);
   }
 
   /** Ảnh cutout cũng có thể dùng làm input garment nhưng role gửi AI luôn đúng; tự upload lại nếu cache 404. */
   private String remoteGarment(String asset) {
-    var rows = db.runtime().find("media", r -> asset.equals(r.get("AssetId")));
-    if (!rows.isEmpty()) {
-      var row = rows.getFirst();
+    var row = media.findMediaById(asset);
+    if (row != null) {
       String cached = Db.text(row, "AiAssetId");
       if (!cached.isEmpty() && "garment".equals(row.get("RoleName"))) {
         try {
@@ -671,8 +795,8 @@ public class AiService {
     }
     String remote =
         AiClient.id(ai.upload(media.garmentInput(asset), "garment").get("assetId").toString());
-    if (!rows.isEmpty() && "garment".equals(rows.getFirst().get("RoleName"))) {
-      db.runtime().patch("media", asset, "AiAssetId", remote);
+    if (row != null && "garment".equals(row.get("RoleName"))) {
+      media.updateAiAssetId(asset, remote);
     }
     return remote;
   }
@@ -695,7 +819,15 @@ public class AiService {
             op.get("OperationId"));
       else finishProductAnalysis(op);
     }
-    db.runtime().patch("operations", op.get("OperationId"), "StateName", state, "Attempts", attempts, "LastError", e.code, "NextAttemptAt", Timestamp.from(Instant.now().plusSeconds(Math.min(300, 1L << Math.min(attempts, 8)))).getTime());
+    Timestamp nextAttempt =
+        Timestamp.from(Instant.now().plusSeconds(Math.min(300, 1L << Math.min(attempts, 8))));
+    db.exec(
+        "UPDATE TacVuAI SET TrangThai=?,SoLanThu=?,LoiCuoi=?,ThoiGianThuLaiTiep=? WHERE MaTacVu=?",
+        state,
+        attempts,
+        e.code,
+        nextAttempt,
+        op.get("OperationId"));
   }
 
   /** Hủy/retry theo khả năng AI; chưa có jobId không được giả vờ đã hủy GPU. */
@@ -703,13 +835,18 @@ public class AiService {
     var op = ownedOperation(id, owner);
     String job = Db.text(op, "JobId");
     if (action.equals("retry") && "SYNC_FAILED".equals(op.get("StateName"))) {
-      db.runtime().patch("operations", id, "StateName", "RECONCILING", "Attempts", 0, "NextAttemptAt", 0L);
+      db.exec(
+          "UPDATE TacVuAI SET TrangThai='RECONCILING',SoLanThu=0,ThoiGianThuLaiTiep=CURRENT_TIMESTAMP WHERE MaTacVu=?",
+          id);
       return operation(id, owner);
     }
     Problem.require(
         !job.isEmpty(), 409, "JOB_NOT_SUBMITTED", "Job chưa có ID AI; chờ đồng bộ trước.");
     var result = ai.post("/internal/v1/jobs/" + AiClient.id(job) + "/" + action, Map.of());
-    db.runtime().patch("operations", id, "StateName", result.get("status"), "NextAttemptAt", 0L);
+    db.exec(
+        "UPDATE TacVuAI SET TrangThai=?,ThoiGianThuLaiTiep=CURRENT_TIMESTAMP WHERE MaTacVu=?",
+        result.get("status"),
+        id);
     if (action.equals("cancel") && "TRY_ON".equals(op.get("KindName")))
       db.exec(
           "UPDATE PhienThuDoAo SET TrangThaiPhien='THAT_BAI',ThongBaoLoi='Đã hủy khi còn chờ' WHERE"
@@ -750,28 +887,26 @@ public class AiService {
     payload.put("personAssetId", personId);
     payload.put("sessionId", sessionId + "-r" + rev);
     db.exec(
-        "UPDATE PhienThuDoAo SET DuongDanAnhNguoiDung=?,LoaiKhungAnhNguoi='KHONG_HOP_LE',"
+        "UPDATE PhienThuDoAo SET DuongDanAnhNguoiDung=?,MaPhienGoc=?,LoaiKhungAnhNguoi='KHONG_HOP_LE',"
             + "TrangThaiPhien='CHO_XU_LY',ThongBaoLoi=NULL,ThoiGianHoanTat=NULL,ThoiGianXuLy=NULL"
             + " WHERE MaPhienThuDo=? AND MaNguoiDung=?",
         personId,
+        nextSourceSessionId.isBlank() ? null : nextSourceSessionId,
         sessionId,
         owner);
-    db.runtime().patch(
-        "operations",
-        sessionId,
-        "Payload", json.writeValueAsString(payload),
-        "SourceSessionId", nextSourceSessionId.isBlank() ? null : nextSourceSessionId,
-        "Revision", rev,
-        "JobId", null,
-        "StateName", "PENDING_SUBMIT",
-        "Progress", 0,
-        "Stage", "QUEUED",
-        "StageMessage", "Đang xếp hàng chờ xử lý...",
-        "LastError", null,
-        "Retryable", false,
-        "ResultJson", null,
-        "Attempts", 0,
-        "NextAttemptAt", 0L);
+    db.exec(
+        "UPDATE TacVuAI SET DuLieuDauVao=?,LanThuLaiAnh=?,MaJobAI=NULL,TrangThai='PENDING_SUBMIT',"
+            + "LoiCuoi=NULL,CoTheThuLai=0,KetQua=NULL,SoLanThu=0,ThoiGianThuLaiTiep=CURRENT_TIMESTAMP"
+            + " WHERE MaTacVu=?",
+        json.writeValueAsString(payload),
+        rev,
+        sessionId);
+    db.ephemeral()
+        .put(
+            "ai_progress",
+            sessionId,
+            Db.row("progress", 0, "stage", "QUEUED", "stageMessage", "Đang xếp hàng chờ xử lý..."),
+            PROGRESS_TTL);
     return session(sessionId, owner);
   }
 
@@ -797,7 +932,7 @@ public class AiService {
     byte[] bytes = media.bytes(resultAsset);
     var saved = media.save(owner, "person", bytes, false, false);
     String promotedId = saved.get("assetId").toString();
-    db.runtime().patch("media", promotedId, "SourceSessionId", sessionId);
+    media.updateSourceSessionId(promotedId, sessionId);
     var out = new LinkedHashMap<String, Object>();
     out.put("personAssetId", promotedId);
     out.put("sourceSessionId", sessionId);

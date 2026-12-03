@@ -32,9 +32,11 @@ public class OrderController {
       @DecimalMin("0") BigDecimal cashReceived,
       @Pattern(
               regexp =
-                  "^(COD_TIEN_MAT_KHI_NHAN|VIETQR_CHUYEN_KHOAN_ONLINE|TIEN_MAT_TAI_QUAY|VIETQR_TAI_QUAY|COD|VIETQR|QR|CARD)$")
+                  "^(COD_TIEN_MAT_KHI_NHAN|VIETQR_CHUYEN_KHOAN_ONLINE|TIEN_MAT_TAI_QUAY|VIETQR_TAI_QUAY|DIEM_THUONG|COD|VIETQR|QR|CARD)$")
           String paymentMethod,
-      @Size(max = 20) String sessionId) {
+      @Size(max = 20) String sessionId,
+      @Min(0) @Max(500) Integer redeemPoints,
+      Boolean useLoyaltyPoints) {
     public Checkout(
         String addressId,
         List<Item> items,
@@ -42,7 +44,18 @@ public class OrderController {
         String customerId,
         BigDecimal cashReceived,
         String paymentMethod) {
-      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, null);
+      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, null, null, null);
+    }
+
+    public Checkout(
+        String addressId,
+        List<Item> items,
+        String voucher,
+        String customerId,
+        BigDecimal cashReceived,
+        String paymentMethod,
+        String sessionId) {
+      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, sessionId, null, null);
     }
   }
 
@@ -64,7 +77,7 @@ public class OrderController {
                 + "b.MaSanPham AS productId, p.TenSanPham AS productName, b.TenMau AS colorName, "
                 + "b.KichCo AS size, b.MaQuanLyHangHoa AS sku, "
                 + "COALESCE(b.GiaKhuyenMai, b.GiaNiemYet) AS unitPrice, b.GiaNiemYet AS originalPrice, "
-                + "b.SoLuongTonKho AS stock, "
+                + "b.SoLuongTonKho AS stock, b.TrangThai AS variantStatus, p.TrangThaiSanPham AS productStatus, "
                 + "(SELECT h.MaHinhAnh FROM HinhAnhSanPham h WHERE h.MaSanPham = b.MaSanPham "
                 + " ORDER BY "
                 + "   (COALESCE(h.DuongDanAnhGoc, '') NOT LIKE '%--ref%' AND h.MaMauSac = b.MaMauSac) DESC, "
@@ -98,13 +111,25 @@ public class OrderController {
             "SELECT b.SoLuongTonKho,b.TrangThai,p.TrangThaiSanPham FROM BienTheSanPham b JOIN"
                 + " SanPham p ON p.MaSanPham=b.MaSanPham WHERE b.MaBienThe=?",
             b.variantId());
+    int availableStock = ((Number) v.get("SoLuongTonKho")).intValue();
+    String variantStatus = Db.text(v, "TrangThai");
+    String productStatus = Db.text(v, "TrangThaiSanPham");
     Problem.require(
-        "DANG_BAN".equals(v.get("TrangThai"))
-            && "DANG_KINH_DOANH".equals(v.get("TrangThaiSanPham"))
-            && ((Number) v.get("SoLuongTonKho")).intValue() >= b.quantity(),
+        "DANG_BAN".equals(variantStatus)
+            && "DANG_KINH_DOANH".equals(productStatus)
+            && availableStock >= b.quantity(),
         409,
         "PRODUCT_UNAVAILABLE",
-        "SKU ngừng bán hoặc không đủ tồn.");
+        availableStock <= 0
+            ? "Sản phẩm hiện đã hết hàng."
+            : (availableStock < b.quantity()
+                ? "Chỉ còn " + availableStock + " sản phẩm trong kho."
+                : "SKU ngừng bán hoặc không đủ tồn."),
+        Map.of(
+            "variantId", b.variantId(),
+            "availableStock", Math.max(0, availableStock),
+            "variantStatus", variantStatus,
+            "productStatus", productStatus));
     var g = db.rows("SELECT MaGioHang FROM GioHang WHERE MaNguoiDung=?", a.getName());
     String gid = g.isEmpty() ? Db.id("GH") : Db.text(g.getFirst(), "MaGioHang");
     if (g.isEmpty())
@@ -195,6 +220,14 @@ public class OrderController {
                 .anyMatch(
                     g -> Set.of("ROLE_SHOP_ADMIN", "ROLE_STAFF_CASHIER").contains(g.getAuthority()));
     String customerId = isPosStaff ? b.customerId() : (a != null ? a.getName() : null);
-    return orders.quoteOrder(customerId, b.items(), b.voucher(), b.sessionId(), isPosStaff, false);
+    return orders.quoteOrder(
+        customerId,
+        b.items(),
+        b.voucher(),
+        b.sessionId(),
+        b.redeemPoints(),
+        Boolean.TRUE.equals(b.useLoyaltyPoints()),
+        isPosStaff,
+        false);
   }
 }

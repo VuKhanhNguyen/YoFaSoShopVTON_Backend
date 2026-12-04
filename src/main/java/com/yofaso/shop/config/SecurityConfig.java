@@ -117,7 +117,8 @@ public class SecurityConfig {
                         "/api/v1/chat/config",
                         "/api/v1/chat/messages",
                         "/api/v1/chat/images",
-                        "/api/v1/chat/images/**")
+                        "/api/v1/chat/images/**",
+                        "/api/v1/support/email")
                     .permitAll()
                     .requestMatchers(
                         org.springframework.http.HttpMethod.GET,

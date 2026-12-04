@@ -1,5 +1,7 @@
-# Compose riêng cho cụm Backend + MySQL 8.0 (28 bảng) + Redis 7 + AI Mock.
-# Để chạy TOÀN HỆ THỐNG (kèm Web Nội bộ InternalStaffs_Web + tùy chọn GPU), dùng file compose.yaml ở thư mục gốc.
+# Compose độc lập 100% cho repo YoFaSoShop_Backend: MySQL 8.0 (28 bảng + Clean Seed) + Redis 7 + Spring Boot Backend.
+# Mặc định trỏ AI_SERVICE_BASE_URL sang SSH Tunnel của GPU ảo Vast.ai (http://host.docker.internal:18000).
+# Để chạy All-in-One cục bộ kèm cả Staff Web FE + AI Mock trên cùng máy, dùng file compose.yaml ở thư mục gốc YoFaSoShop_VTON/.
+
 services:
   mysql:
     image: mysql:8.0
@@ -10,22 +12,24 @@ services:
       - --log-bin-trust-function-creators=1
     environment:
       TZ: Asia/Ho_Chi_Minh
+      LANG: C.UTF-8
       MYSQL_DATABASE: yofasoshop_db
-      MYSQL_USER: ${DB_USERNAME:?Set DB_USERNAME}
-      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}
+      MYSQL_USER: ${DB_USERNAME:?Set DB_USERNAME trong .env}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD trong .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD trong .env}
     ports:
       - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
     volumes:
       - mysql_data:/var/lib/mysql
       - ./src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./src/main/resources/db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 5s
       timeout: 3s
       retries: 30
-      start_period: 20s
+      start_period: 25s
 
   redis:
     image: redis:7-alpine
@@ -51,7 +55,8 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       SPRING_DATA_REDIS_PORT: "6379"
       SPRING_DATA_REDIS_PASSWORD: ${SPRING_DATA_REDIS_PASSWORD:-}
-      AI_SERVICE_BASE_URL: ${DOCKER_AI_SERVICE_BASE_URL:-http://ai-api:8000}
+      # Mặc định nối qua SSH Tunnel tới máy GPU Vast.ai (.\scripts\connect_gpu.ps1 -Tunnel)
+      AI_SERVICE_BASE_URL: ${DOCKER_AI_SERVICE_BASE_URL:-http://host.docker.internal:18000}
       STORAGE_LOCAL_ROOT: /app/data/storage
       SERVER_PORT: "8080"
     extra_hosts:
@@ -73,30 +78,7 @@ services:
       retries: 18
       start_period: 30s
 
-  ai-api:
-    build:
-      context: ../YoFaSoShop_AIService
-      dockerfile: Dockerfile.api
-    environment:
-      TZ: Asia/Ho_Chi_Minh
-      APP_ENV: development
-      AI_MODE: mock
-      EMBEDDED_WORKER: "true"
-      AI_INTERNAL_API_KEY: ${AI_INTERNAL_API_KEY:?Set AI_INTERNAL_API_KEY}
-      RUNTIME_DIR: /app/data/runtime
-    ports:
-      - "127.0.0.1:${AI_HOST_PORT:-8000}:8000"
-    volumes:
-      - ai_runtime:/app/data/runtime
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/live', timeout=3)"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
 volumes:
   mysql_data:
   redis_data:
   media_data:
-  ai_runtime:

@@ -1,4 +1,5 @@
 -- Schema tu ERD_optimize.md; khong DROP/CREATE DATABASE, khong tai khoan mau.
+SET NAMES utf8mb4;
 SET time_zone = '+07:00';
 CREATE TABLE VaiTro (
     MaVaiTro VARCHAR(10) NOT NULL COMMENT 'Mã định danh vai trò (VD: VT001, VT002)',
@@ -615,3 +616,114 @@ INSERT INTO VaiTro (MaVaiTro, TenVaiTro, TenHienThi, MoTa, NgayTao) VALUES
 ('VT004', 'ROLE_STAFF_WAREHOUSE', 'Nhân viên kho', 'Quản lý xuất nhập kho, nhặt hàng đóng gói và kiểm kê hàng hóa', '2026-01-01 00:00:00'),
 ('VT005', 'ROLE_STAFF_SHIPPER', 'Nhân viên giao hàng', 'Tiếp nhận kiện hàng xuất kho, giao hàng, thu tiền COD và bàn giao hoàn', '2026-01-01 00:00:00'),
 ('VT006', 'ROLE_WALK_IN_CUSTOMER', 'Khách vãng lai', 'Khách mua trực tiếp tại quầy được lưu họ tên và SĐT để tích và đổi điểm thưởng', '2026-01-01 00:00:00');
+
+-- =====================================================================================
+-- CƠ CHẾ VÀ HÀM / THỦ TỤC / TRIGGER TỰ ĐỘNG TẶNG VOUCHER (ĐỒNG BỘ 100% TỪ yofasoshop_db.sql)
+-- =====================================================================================
+
+DELIMITER //
+
+DROP FUNCTION IF EXISTS fn_KiemTraSinhNhat //
+CREATE FUNCTION fn_KiemTraSinhNhat(p_NgaySinh DATE)
+RETURNS BOOLEAN
+DETERMINISTIC
+READS SQL DATA
+BEGIN
+    IF p_NgaySinh IS NULL THEN
+        RETURN FALSE;
+    END IF;
+    RETURN (MONTH(p_NgaySinh) = MONTH(CURDATE()));
+END //
+
+DROP PROCEDURE IF EXISTS sp_TangVoucherDangKyMoi //
+CREATE PROCEDURE sp_TangVoucherDangKyMoi(IN p_MaNguoiDung VARCHAR(20))
+BEGIN
+    INSERT IGNORE INTO NguoiDung_KhuyenMai (MaNguoiDung, MaKhuyenMai, NgayThuThap, TrangThai)
+    SELECT p_MaNguoiDung, MaKhuyenMai, NOW(), 'CHUA_DUNG'
+    FROM KhuyenMai
+    WHERE MaPhieuGiamGia IN ('VTON5', 'FREESHIP')
+      AND TrangThai = 'DANG_DIEN_RA';
+END //
+
+DROP TRIGGER IF EXISTS trg_NguoiDung_AfterInsert_TangVoucher //
+CREATE TRIGGER trg_NguoiDung_AfterInsert_TangVoucher
+AFTER INSERT ON NguoiDung
+FOR EACH ROW
+BEGIN
+    INSERT IGNORE INTO NguoiDung_KhuyenMai (MaNguoiDung, MaKhuyenMai, NgayThuThap, TrangThai)
+    SELECT NEW.MaNguoiDung, MaKhuyenMai, NOW(), 'CHUA_DUNG'
+    FROM KhuyenMai
+    WHERE MaPhieuGiamGia IN ('VTON5', 'FREESHIP')
+      AND TrangThai = 'DANG_DIEN_RA';
+END //
+
+DROP PROCEDURE IF EXISTS sp_KiemTraVaTangVoucherSinhNhat //
+CREATE PROCEDURE sp_KiemTraVaTangVoucherSinhNhat()
+BEGIN
+    INSERT INTO NguoiDung_KhuyenMai (MaNguoiDung, MaKhuyenMai, NgayThuThap, TrangThai, NgaySuDung, MaDonHangDaDung)
+    SELECT
+        u.MaNguoiDung,
+        km.MaKhuyenMai,
+        NOW(),
+        'CHUA_DUNG',
+        NULL,
+        NULL
+    FROM NguoiDung u
+    JOIN NguoiDung_VaiTro nv ON nv.MaNguoiDung = u.MaNguoiDung
+    JOIN VaiTro vt ON vt.MaVaiTro = nv.MaVaiTro AND vt.TenVaiTro = 'ROLE_CUSTOMER'
+    CROSS JOIN KhuyenMai km
+    WHERE km.MaPhieuGiamGia = 'BIRTHDAY15'
+      AND km.TrangThai = 'DANG_DIEN_RA'
+      AND u.NgaySinh IS NOT NULL
+      AND MONTH(u.NgaySinh) = MONTH(CURDATE())
+      AND u.TrangThaiHoatDong = 'HOAT_DONG'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM NguoiDung_KhuyenMai ndkm
+          WHERE ndkm.MaNguoiDung = u.MaNguoiDung
+            AND ndkm.MaKhuyenMai = km.MaKhuyenMai
+            AND YEAR(ndkm.NgayThuThap) = YEAR(CURDATE())
+      )
+    ON DUPLICATE KEY UPDATE
+        NgayThuThap = VALUES(NgayThuThap),
+        TrangThai = 'CHUA_DUNG',
+        NgaySuDung = NULL,
+        MaDonHangDaDung = NULL;
+END //
+
+DROP PROCEDURE IF EXISTS sp_KiemTraTangVoucherSinhNhatChoUser //
+CREATE PROCEDURE sp_KiemTraTangVoucherSinhNhatChoUser(IN p_MaNguoiDung VARCHAR(20))
+BEGIN
+    INSERT INTO NguoiDung_KhuyenMai (MaNguoiDung, MaKhuyenMai, NgayThuThap, TrangThai, NgaySuDung, MaDonHangDaDung)
+    SELECT
+        u.MaNguoiDung,
+        km.MaKhuyenMai,
+        NOW(),
+        'CHUA_DUNG',
+        NULL,
+        NULL
+    FROM NguoiDung u
+    JOIN NguoiDung_VaiTro nv ON nv.MaNguoiDung = u.MaNguoiDung
+    JOIN VaiTro vt ON vt.MaVaiTro = nv.MaVaiTro AND vt.TenVaiTro = 'ROLE_CUSTOMER'
+    CROSS JOIN KhuyenMai km
+    WHERE u.MaNguoiDung = p_MaNguoiDung
+      AND km.MaPhieuGiamGia = 'BIRTHDAY15'
+      AND km.TrangThai = 'DANG_DIEN_RA'
+      AND u.NgaySinh IS NOT NULL
+      AND MONTH(u.NgaySinh) = MONTH(CURDATE())
+      AND u.TrangThaiHoatDong = 'HOAT_DONG'
+      AND NOT EXISTS (
+          SELECT 1
+          FROM NguoiDung_KhuyenMai ndkm
+          WHERE ndkm.MaNguoiDung = u.MaNguoiDung
+            AND ndkm.MaKhuyenMai = km.MaKhuyenMai
+            AND YEAR(ndkm.NgayThuThap) = YEAR(CURDATE())
+      )
+    ON DUPLICATE KEY UPDATE
+        NgayThuThap = VALUES(NgayThuThap),
+        TrangThai = 'CHUA_DUNG',
+        NgaySuDung = NULL,
+        MaDonHangDaDung = NULL;
+END //
+
+DELIMITER ;

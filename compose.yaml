@@ -1,0 +1,84 @@
+# Compose độc lập 100% cho repo YoFaSoShop_Backend: MySQL 8.0 (28 bảng + Clean Seed) + Redis 7 + Spring Boot Backend.
+# Mặc định trỏ AI_SERVICE_BASE_URL sang SSH Tunnel của GPU ảo Vast.ai (http://host.docker.internal:18000).
+# Để chạy All-in-One cục bộ kèm cả Staff Web FE + AI Mock trên cùng máy, dùng file compose.yaml ở thư mục gốc YoFaSoShop_VTON/.
+
+services:
+  mysql:
+    image: mysql:8.0
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --default-time-zone=+07:00
+      - --log-bin-trust-function-creators=1
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      LANG: C.UTF-8
+      MYSQL_DATABASE: yofasoshop_db
+      MYSQL_USER: ${DB_USERNAME:?Set DB_USERNAME trong .env}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD trong .env}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD trong .env}
+    ports:
+      - "127.0.0.1:${MYSQL_HOST_PORT:-3307}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./src/main/resources/db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./src/main/resources/db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 25s
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+    ports:
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  backend:
+    build: .
+    env_file: .env
+    environment:
+      TZ: Asia/Ho_Chi_Minh
+      DB_URL: jdbc:mysql://mysql:3306/yofasoshop_db?connectionTimeZone=Asia/Ho_Chi_Minh&serverTimezone=Asia/Ho_Chi_Minh&useUnicode=true&characterEncoding=utf8
+      APP_REDIS_ENABLED: "true"
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      SPRING_DATA_REDIS_PASSWORD: ${SPRING_DATA_REDIS_PASSWORD:-}
+      # Mặc định nối qua SSH Tunnel tới máy GPU Vast.ai (.\scripts\connect_gpu.ps1 -Tunnel)
+      AI_SERVICE_BASE_URL: ${DOCKER_AI_SERVICE_BASE_URL:-http://host.docker.internal:18000}
+      STORAGE_LOCAL_ROOT: /app/data/storage
+      SERVER_PORT: "8080"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "0.0.0.0:${SERVER_PORT:-8080}:8080"
+    volumes:
+      - media_data:/app/data/storage
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+
+volumes:
+  mysql_data:
+  redis_data:
+  media_data:

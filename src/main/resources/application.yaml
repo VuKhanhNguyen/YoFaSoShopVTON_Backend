@@ -1,3 +1,148 @@
 spring:
   application:
     name: yofasoshop-backend
+  config:
+    import: "optional:file:./.env[.properties]"
+  mail:
+    host: ${MAIL_HOST:smtp.gmail.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_APP_PASSWORD:}
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+      mail.smtp.starttls.required: true
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+  datasource:
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/yofasoshop_db?connectionTimeZone=Asia/Ho_Chi_Minh&serverTimezone=Asia/Ho_Chi_Minh}
+    username: ${DB_USERNAME:yofaso_app}
+    password: ${DB_PASSWORD:}
+    hikari:
+      connection-init-sql: "SET time_zone = '+07:00'"
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: none
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:127.0.0.1}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+      timeout: 3000ms
+  sql:
+    init:
+      mode: never
+  servlet:
+    multipart:
+      max-file-size: 60MB
+      max-request-size: 65MB
+  jackson:
+    time-zone: "Asia/Ho_Chi_Minh"
+    locale: "vi_VN"
+    deserialization:
+      fail-on-unknown-properties: true
+server:
+  port: ${SERVER_PORT:8080}
+management:
+  health:
+    redis:
+      enabled: ${APP_REDIS_ENABLED:false}
+  endpoints:
+    web:
+      exposure:
+        include: health
+app:
+  redis:
+    enabled: ${APP_REDIS_ENABLED:false}
+    prefix: ${APP_REDIS_PREFIX:yofaso:}
+  mail:
+    enabled: ${MAIL_ENABLED:false}
+    from: ${MAIL_FROM:${MAIL_USERNAME:}}
+  password-reset:
+    ttl-minutes: ${OTP_TTL_MINUTES:10}
+  jwt:
+    secret: ${JWT_SECRET:}
+  rate-limit: ${RATE_LIMIT_PER_MINUTE:120}
+  cors:
+    origins: ${CORS_ORIGINS:}
+  storage-root: ${STORAGE_LOCAL_ROOT:./data/storage}
+  catalog:
+    public-base-url: ${R2_PUBLIC_BASE_URL:}
+  public-base-url: ${BACKEND_PUBLIC_URL:http://localhost:8080}
+  mobile-web-url: ${MOBILE_WEB_URL:http://localhost:8081}
+  oauth:
+    allowed-redirect-prefixes: ${OAUTH_ALLOWED_REDIRECT_PREFIXES:yofasomobile://,exp://,http://localhost:8081,http://127.0.0.1:8081,http://localhost:3000}
+    google:
+      client-id: ${GOOGLE_OAUTH_CLIENT_ID:}
+      client-secret: ${GOOGLE_OAUTH_CLIENT_SECRET:}
+      auth-url: ${GOOGLE_OAUTH_AUTH_URL:https://accounts.google.com/o/oauth2/v2/auth}
+      token-url: ${GOOGLE_OAUTH_TOKEN_URL:https://oauth2.googleapis.com/token}
+      userinfo-url: ${GOOGLE_OAUTH_USERINFO_URL:https://openidconnect.googleapis.com/v1/userinfo}
+    facebook:
+      app-id: ${FACEBOOK_OAUTH_APP_ID:}
+      app-secret: ${FACEBOOK_OAUTH_APP_SECRET:}
+      auth-url: ${FACEBOOK_OAUTH_AUTH_URL:https://www.facebook.com/v21.0/dialog/oauth}
+      token-url: ${FACEBOOK_OAUTH_TOKEN_URL:https://graph.facebook.com/v21.0/oauth/access_token}
+      userinfo-url: ${FACEBOOK_OAUTH_USERINFO_URL:https://graph.facebook.com/v21.0/me}
+  ai:
+    base-url: ${AI_SERVICE_BASE_URL:http://127.0.0.1:8000}
+    key: ${AI_INTERNAL_API_KEY:}
+    connect-timeout-seconds: ${AI_CONNECT_TIMEOUT_SECONDS:15}
+    read-timeout-seconds: ${AI_SUBMIT_TIMEOUT_SECONDS:180}
+    vton-http-timeout-seconds: ${AI_VTON_HTTP_TIMEOUT_SECONDS:15}
+    poll-ms: ${AI_POLL_INTERVAL_MS:1000}
+    enabled: ${AI_POLL_ENABLED:true}
+  bootstrap:
+    username: ${BOOTSTRAP_ADMIN_USERNAME:}
+    password: ${BOOTSTRAP_ADMIN_PASSWORD:}
+    phone: ${BOOTSTRAP_ADMIN_PHONE:}
+  llm:
+    # Doi thu tu uu tien linh hoat trong .env (VD: groq,gemini,nvidia,openrouter hoac gemini,groq,nvidia,openrouter)
+    provider-order: ${LLM_PROVIDER_ORDER:groq,gemini,nvidia,openrouter}
+    # Tuyen Vision cho AI Stylist VTON & tin nhan kem anh (tu dong bo qua model text-only)
+    vision-provider-order: ${LLM_VISION_PROVIDER_ORDER:gemini,nvidia,openrouter}
+  groq:
+    api-key: ${GROQ_API_KEY:}
+    base-url: ${GROQ_BASE_URL:https://api.groq.com/openai/v1/chat/completions}
+    models: ${GROQ_MODELS:openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b,allam-2-7b}
+    min-remaining-rpd: ${GROQ_MIN_REMAINING_RPD:5}
+  gemini:
+    api-key: ${GEMINI_API_KEY:}
+    base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com/v1beta/models}
+    models: ${GEMINI_MODELS:gemini-3.5-flash-lite,gemini-3.1-flash-lite-preview,gemini-3.8-flash,gemini-3.6-flash,gemini-3-flash-preview,gemini-2.5-flash,gemini-2.5-flash-lite,gemini-4-hydrogen,gemma-4-31b-it,gemma-4-26b-a4b-it}
+    min-remaining-rpd: ${GEMINI_MIN_REMAINING_RPD:2}
+  nvidia:
+    api-key: ${NVIDIA_API_KEY:}
+    base-url: ${NVIDIA_BASE_URL:https://integrate.api.nvidia.com/v1/chat/completions}
+    models: ${NVIDIA_MODELS:nvidia/nemotron-3.5-lightning-30b-a3b,z-ai/glm-5.3-flash,minimaxai/minimax-m3.1-flash,mistralai/mistral-large-4-1t-a52b,stepfun-ai/step-5-preview}
+    max-rpm: ${NVIDIA_MAX_RPM:40}
+  openrouter:
+    api-key: ${OPENROUTER_API_KEY:}
+    base-url: ${OPENROUTER_BASE_URL:https://openrouter.ai/api/v1/chat/completions}
+    models: ${OPENROUTER_MODELS:nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free,nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,nvidia/nemotron-3-ultra-550b-a55b:free,google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free}
+    min-remaining-rpd: ${OPENROUTER_MIN_REMAINING_RPD:2}
+    temperature: ${OPENROUTER_TEMPERATURE:0.2}
+    max-tokens: ${OPENROUTER_MAX_TOKENS:1500}
+    timeout-seconds: ${OPENROUTER_TIMEOUT_SECONDS:25}
+    site-url: ${WEB_APP_URL:http://localhost:3000}
+    site-name: "YoFaSo Shop"
+  support:
+    hotline: ${SHOP_SUPPORT_HOTLINE:0795605214}
+    zalo: ${SHOP_SUPPORT_ZALO:0795605214}
+    email: ${SHOP_SUPPORT_EMAIL:nguyenvukhanh392@gmail.com}
+    hours: ${SHOP_SUPPORT_HOURS:08:00 - 22:00 (Thứ 2 - Chủ nhật)}
+    showroom-name: ${SHOP_SHOWROOM_NAME:YoFaSo Atelier Đà Nẵng}
+    showroom-address: ${SHOP_SHOWROOM_ADDRESS:48 Cao Thắng, Hải Châu, Đà Nẵng}
+  notifications:
+    low-stock-threshold: ${LOW_STOCK_THRESHOLD:5}
+    retention-days: ${NOTIFICATION_RETENTION_DAYS:90}
+    expo:
+      enabled: ${EXPO_PUSH_ENABLED:true}
+      api-url: ${EXPO_PUSH_API_URL:https://exp.host/--/api/v2/push/send}
+      access-token: ${EXPO_PUSH_ACCESS_TOKEN:}
+    web-push:
+      vapid-public-key: ${WEB_PUSH_VAPID_PUBLIC_KEY:}
+      vapid-private-key: ${WEB_PUSH_VAPID_PRIVATE_KEY:}
+      vapid-subject: ${WEB_PUSH_VAPID_SUBJECT:mailto:nguyenvukhanh392@gmail.com}

@@ -24,12 +24,12 @@ class IdGenerationTest {
 
   @Test
   void testPrefixMapCoverage() {
-    // 25 bảng có khóa chính đơn tự tăng trong ERD 28 bảng (+ QT, GD, HL, KK, PA đều 8 chữ số)
-    assertEquals(25, Db.PREFIX_MAP.size());
-    for (String p : List.of("DC", "ND", "LK", "DT", "DH", "SP", "BT", "TN", "QT", "GD", "HL", "KK", "PA")) {
+    // 27 bảng có khóa chính đơn tự tăng trong ERD 30 bảng (+ QT, GD, HL, KK, PA, TC, DV đều 8 chữ số)
+    assertEquals(27, Db.PREFIX_MAP.size());
+    for (String p : List.of("DC", "ND", "LK", "DT", "DH", "SP", "BT", "TN", "QT", "GD", "HL", "KK", "PA", "TC", "DV")) {
       assertTrue(Db.PREFIX_MAP.containsKey(p), "Thiếu prefix: " + p);
     }
-    for (String p : List.of("QT", "GD", "HL", "KK", "PA")) {
+    for (String p : List.of("QT", "GD", "HL", "KK", "PA", "TC", "DV")) {
       assertEquals(8, Db.PREFIX_MAP.get(p).digits(), "Prefix mới phải dùng 8 chữ số: " + p);
     }
   }
@@ -60,7 +60,7 @@ class IdGenerationTest {
     String km = db.nextId("KM");
     assertTrue(km.matches("^KM\\d{6}$"), "Mã khuyến mãi phải có dạng KM + 6 chữ số: " + km);
 
-    for (String p : List.of("QT", "GD", "HL", "KK", "PA")) {
+    for (String p : List.of("QT", "GD", "HL", "KK", "PA", "TC", "DV")) {
       String generated = db.nextId(p);
       assertTrue(generated.matches("^" + p + "\\d{8}$"), "Mã mới sai định dạng 8 chữ số: " + generated);
     }

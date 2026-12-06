@@ -13,25 +13,42 @@ public class StaffLookupController {
   private final Db db;
   private final StaffController staff;
   public StaffLookupController(Db db,StaffController staff) {this.db=db;this.staff=staff;}
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+  public record AdminUserUpdate(
+      @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max = 100) String fullName,
+      @jakarta.validation.constraints.Email @jakarta.validation.constraints.Size(max = 100) String email,
+      @jakarta.validation.constraints.Pattern(regexp = "^$|^[0-9+]{9,15}$") String phone,
+      @jakarta.validation.constraints.Size(max = 72) String currentPassword,
+      java.time.LocalDate dateOfBirth,
+      String gender,
+      @jakarta.validation.constraints.Size(max = 255) String serviceAreas) {}
+
   /** Hồ sơ user cho admin quản lý; không trả password hash/token. */
   @GetMapping("/admin/users/{id}")
   @PreAuthorize("hasRole('SHOP_ADMIN')")
   public Map<String,Object> user(@PathVariable String id) {
-    var result=db.one("SELECT MaNguoiDung AS userId,TenDangNhap AS username,HoVaTen AS fullName,SoDienThoai AS phone,Email AS email,TrangThaiHoatDong AS status FROM NguoiDung WHERE MaNguoiDung=?",id);
+    var result=db.one("SELECT MaNguoiDung AS userId,TenDangNhap AS username,HoVaTen AS fullName,SoDienThoai AS phone,Email AS email,TrangThaiHoatDong AS status,KhuVucPhuTrach AS serviceAreas FROM NguoiDung WHERE MaNguoiDung=?",id);
     result.put("roles",db.rows("SELECT v.MaVaiTro AS roleId,v.TenVaiTro AS name,v.TenHienThi AS label FROM VaiTro v JOIN NguoiDung_VaiTro r ON r.MaVaiTro=v.MaVaiTro WHERE r.MaNguoiDung=?",id));
     return result;
   }
-  /** Admin sửa thông tin cơ bản; email/số điện thoại không truyền giữ nguyên, role có API riêng. */
+  /** Admin sửa thông tin cơ bản & khu vực phụ trách shipper; email/số điện thoại không truyền giữ nguyên, role có API riêng. */
   @PatchMapping("/admin/users/{id}")
   @org.springframework.transaction.annotation.Transactional
   @PreAuthorize("hasRole('SHOP_ADMIN')")
   public Map<String,Object> editUser(@PathVariable String id,
-      @jakarta.validation.Valid @RequestBody com.yofaso.shop.auth.AuthController.Profile b,Authentication a) {
+      @jakarta.validation.Valid @RequestBody AdminUserUpdate b,Authentication a) {
     String email=com.yofaso.shop.auth.AccountEmail.reserve(db,b.email(),id);
     db.one("SELECT MaNguoiDung FROM NguoiDung WHERE MaNguoiDung=? FOR UPDATE",id);
     String gender = (b.gender() != null && Set.of("NAM", "NU", "KHAC").contains(b.gender().toUpperCase(java.util.Locale.ROOT)))
         ? b.gender().toUpperCase(java.util.Locale.ROOT) : null;
-    db.exec("UPDATE NguoiDung SET HoVaTen=?,Email=COALESCE(?,Email),SoDienThoai=COALESCE(?,SoDienThoai),GioiTinh=COALESCE(?,GioiTinh) WHERE MaNguoiDung=?",b.fullName(),email,b.phone(),gender,id);
+    if (b.serviceAreas() != null) {
+      String cleanAreas = b.serviceAreas().trim();
+      db.exec(
+          "UPDATE NguoiDung SET HoVaTen=?,Email=COALESCE(?,Email),SoDienThoai=COALESCE(?,SoDienThoai),GioiTinh=COALESCE(?,GioiTinh),KhuVucPhuTrach=? WHERE MaNguoiDung=?",
+          b.fullName(), email, b.phone(), gender, cleanAreas.isBlank() ? null : cleanAreas, id);
+    } else {
+      db.exec("UPDATE NguoiDung SET HoVaTen=?,Email=COALESCE(?,Email),SoDienThoai=COALESCE(?,SoDienThoai),GioiTinh=COALESCE(?,GioiTinh) WHERE MaNguoiDung=?",b.fullName(),email,b.phone(),gender,id);
+    }
     db.bumpAuthVersion(id);
     db.audit(a.getName(),"USER_PROFILE",id);
     return user(id);

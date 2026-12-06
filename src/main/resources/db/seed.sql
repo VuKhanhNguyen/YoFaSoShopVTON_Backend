@@ -1,5 +1,5 @@
 -- =====================================================================================
--- HỆ THỐNG YOFASO SHOP VTON — KỊCH BẢN CLEAN SEED CHO CSDL 28 BẢNG SẠCH
+-- HỆ THỐNG YOFASO SHOP VTON — KỊCH BẢN CLEAN SEED CHO CSDL 30 BẢNG SẠCH
 -- Chỉ nạp dữ liệu nền vận hành (KHÔNG có khách hàng mẫu, đơn hàng, giỏ hàng, VTON cũ):
 --   1. 6 VaiTro (VT001..VT006, gồm ROLE_WALK_IN_CUSTOMER)
 --   2. 10 Tài khoản nội bộ (1 Chủ shop + 3 Thu ngân + 3 Thủ kho + 3 Giao vận)
@@ -30,17 +30,17 @@ INSERT IGNORE INTO VaiTro (MaVaiTro, TenVaiTro, TenHienThi, MoTa, NgayTao) VALUE
 -- Lưu ý: Giữ nguyên MaNguoiDung ND00000001 & ND00000007..15 để khớp folder avatars/ trên R2 private.
 -- Nếu bạn xóa trắng thư mục avatars/ trên R2, hãy chạy: UPDATE NguoiDung SET AnhDaiDien = NULL;
 -- -------------------------------------------------------------------------------------
-INSERT INTO NguoiDung (MaNguoiDung, TenDangNhap, MatKhau, HoVaTen, SoDienThoai, Email, AnhDaiDien, DiemTichLuy, HangThanhVien, NgaySinh, GioiTinh, TrangThaiHoatDong, PhienBanXacThuc, NgayTao) VALUES
-('ND00000001', 'adminyofaso', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Nguyễn Văn Tài', '0901234567', 'nguyenvukhanh392@gmail.com', NULL, 0, 'KIM_CUONG', '1988-05-15', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000002', 'cashierlanphuong', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Đặng Lan Phương', '0967890123', 'nguyenvukhanh09112004@gmail.com', NULL, 0, 'DONG', '2004-07-14', 'NU', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000003', 'cashierducthinh', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Bùi Đức Thịnh', '0978901234', 'nguyenvukhanh09112004+1@gmail.com', NULL, 0, 'DONG', '2004-09-30', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000004', 'cashierbichngoc', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Ngô Bích Ngọc', '0989012345', 'nguyenvukhanh09112004+2@gmail.com', NULL, 0, 'DONG', '2002-04-08', 'NU', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000005', 'whmanhhung', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Đỗ Mạnh Hùng', '0990123456', 'nguyenvukhanh09112004+3@gmail.com', NULL, 0, 'DONG', '1993-11-22', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000006', 'whvankhai', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Trương Văn Khải', '0909876543', 'nguyenvukhanh09112004+4@gmail.com', NULL, 0, 'DONG', '1994-01-19', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000007', 'whgiahuy', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Lý Gia Huy', '0918765432', 'nguyenvukhanh09112004+5@gmail.com', NULL, 0, 'DONG', '1997-06-27', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000008', 'shipquocbao', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Phan Quốc Bảo', '0927654321', 'nguyenvukhanh09112004+6@gmail.com', NULL, 0, 'DONG', '1996-08-11', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000009', 'shiptuankiet', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Dương Tuấn Kiệt', '0936543210', 'nguyenvukhanh09112004+7@gmail.com', NULL, 0, 'DONG', '1998-10-03', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00'),
-('ND00000010', 'shiptiendat', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Lương Tiến Đạt', '0945432109', 'nguyenvukhanh09112004+8@gmail.com', NULL, 0, 'DONG', '2000-12-16', 'NAM', 'HOAT_DONG', 0, '2026-01-01 08:00:00');
+INSERT INTO NguoiDung (MaNguoiDung, TenDangNhap, MatKhau, HoVaTen, SoDienThoai, Email, AnhDaiDien, DiemTichLuy, HangThanhVien, NgaySinh, GioiTinh, TrangThaiHoatDong, PhienBanXacThuc, KhuVucPhuTrach, NgayTao) VALUES
+('ND00000001', 'adminyofaso', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Nguyễn Vũ Khanh', '0901234567', 'nguyenvukhanh392@gmail.com', NULL, 0, 'KIM_CUONG', '1988-05-15', 'NAM', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000002', 'cashierlanphuong', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Đặng Lan Phương', '0967890123', 'nguyenvukhanh09112004@gmail.com', NULL, 0, 'DONG', '2004-07-14', 'NU', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000003', 'cashierducthinh', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Bùi Đức Thịnh', '0978901234', 'nguyenvukhanh09112004+1@gmail.com', NULL, 0, 'DONG', '2004-09-30', 'NAM', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000004', 'cashierbichngoc', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Ngô Bích Ngọc', '0989012345', 'nguyenvukhanh09112004+2@gmail.com', NULL, 0, 'DONG', '2002-04-08', 'NU', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000005', 'whmanhhung', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Đỗ Mạnh Hùng', '0990123456', 'nguyenvukhanh09112004+3@gmail.com', NULL, 0, 'DONG', '1993-11-22', 'NAM', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000006', 'whvankhai', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Trương Văn Khải', '0909876543', 'nguyenvukhanh09112004+4@gmail.com', NULL, 0, 'DONG', '1994-01-19', 'NAM', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000007', 'whgiahuy', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Lý Gia Huy', '0918765432', 'nguyenvukhanh09112004+5@gmail.com', NULL, 0, 'DONG', '1997-06-27', 'NAM', 'HOAT_DONG', 0, NULL, '2026-01-01 08:00:00'),
+('ND00000008', 'shipquocbao', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Phan Quốc Bảo', '0927654321', 'nguyenvukhanh09112004+6@gmail.com', NULL, 0, 'DONG', '1996-08-11', 'NAM', 'HOAT_DONG', 0, 'Hải Châu, Thanh Khê', '2026-01-01 08:00:00'),
+('ND00000009', 'shiptuankiet', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Dương Tuấn Kiệt', '0936543210', 'nguyenvukhanh09112004+7@gmail.com', NULL, 0, 'DONG', '1998-10-03', 'NAM', 'HOAT_DONG', 0, 'Sơn Trà, Ngũ Hành Sơn', '2026-01-01 08:00:00'),
+('ND00000010', 'shiptiendat', '$2a$10$7R9rR5tV3uW6lO.P1kK5ceM9xT4rW2yZ1q8bJ4s5s8p.n8rT8v9Ou', 'Lương Tiến Đạt', '0945432109', 'nguyenvukhanh09112004+8@gmail.com', NULL, 0, 'DONG', '2000-12-16', 'NAM', 'HOAT_DONG', 0, 'Liên Chiểu, Cẩm Lệ, Hòa Vang', '2026-01-01 08:00:00');
 
 -- -------------------------------------------------------------------------------------
 -- BẢNG 3: NguoiDung_VaiTro (10 liên kết vai trò nhân sự nội bộ)
@@ -4711,11 +4711,20 @@ FROM BienTheSanPham bt
 WHERE bt.SoLuongTonKho > 0
   AND NOT EXISTS (SELECT 1 FROM BienDongKho bdk WHERE bdk.MaBienThe = bt.MaBienThe);
 
+-- -------------------------------------------------------------------------------------
+-- BẢNG 30: DonViVanChuyen — Đối tác vận chuyển 3PL & đội xe gom hàng liên tỉnh mặc định
+-- -------------------------------------------------------------------------------------
+INSERT IGNORE INTO DonViVanChuyen (MaDonViVanChuyen, TenDonVi, LoaiDichVu, SoDienThoaiLienHe, MauUrlTraCuu, DangHoatDong, NgayTao) VALUES
+('DV00000001', 'Giao Hàng Nhanh (GHN)', 'TOAN_QUOC', '1900636677', 'https://donhang.ghn.vn/?order_code={code}', 1, '2026-01-01 08:00:00'),
+('DV00000002', 'Giao Hàng Tiết Kiệm (GHTK)', 'TOAN_QUOC', '19006092', 'https://i.ghtk.vn/{code}', 1, '2026-01-01 08:00:00'),
+('DV00000003', 'Viettel Post', 'TOAN_QUOC', '19008095', 'https://viettelpost.com.vn/tra-cuu-hanh-trinh-don/?id={code}', 1, '2026-01-01 08:00:00'),
+('DV00000004', 'Đội xe tải gom hàng Miền Trung', 'LIEN_TINH', '0905888999', NULL, 1, '2026-01-01 08:00:00');
+
 -- Đảm bảo không còn voucher chào mừng gắn vào nhân sự nội bộ (nếu trigger đã kích hoạt)
 DELETE FROM NguoiDung_KhuyenMai
 WHERE MaNguoiDung IN (SELECT MaNguoiDung FROM NguoiDung_VaiTro WHERE MaVaiTro <> 'VT002');
 
 SET FOREIGN_KEY_CHECKS = 1;
 -- =====================================================================================
--- KẾT THÚC CLEAN SEED YOFASOSHOP (28 BẢNG)
+-- KẾT THÚC CLEAN SEED YOFASOSHOP (30 BẢNG)
 -- =====================================================================================

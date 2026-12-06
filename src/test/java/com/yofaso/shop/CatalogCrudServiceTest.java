@@ -112,4 +112,41 @@ class CatalogCrudServiceTest {
     assertEquals(true, res.get("discontinued"));
     verify(db).exec(contains("TrangThai='NGUNG_BAN'"), eq("BT00000001"), eq("SP00000001"));
   }
+
+  @Test
+  void adminProductsForwardsPriceRangeAndFiltersReturnsDynamicBounds() {
+    var db = mock(Db.class);
+    var service = mock(CatalogService.class);
+    var keys = mock(com.yofaso.shop.common.Idempotency.class);
+    var controller = new CatalogController(db, service, keys);
+
+    BigDecimal minP = new BigDecimal("200000");
+    BigDecimal maxP = new BigDecimal("600000");
+    when(service.browse("áo", "DM000001", "", "Đen", minP, maxP, 0, 20, "", "", "", "DANG_KINH_DOANH", true))
+        .thenReturn(Map.of("items", List.of(Map.of("productId", "SP00000001"))));
+
+    var list = controller.adminProducts(0, 20, "áo", "DM000001", "Đen", "", "", "", "DANG_KINH_DOANH", minP, maxP);
+    assertEquals(1, list.size());
+    verify(service).browse("áo", "DM000001", "", "Đen", minP, maxP, 0, 20, "", "", "", "DANG_KINH_DOANH", true);
+
+    when(db.rows(anyString())).thenReturn(List.of());
+    when(db.rows(contains("AS maxPrice")))
+        .thenReturn(List.of(Map.of("minPrice", new BigDecimal("30000"), "maxPrice", new BigDecimal("730000"))));
+
+    var publicFilters = controller.filters();
+    @SuppressWarnings("unchecked")
+    var range = (Map<String, Object>) publicFilters.get("priceRange");
+    assertNotNull(range);
+    assertEquals(0, range.get("min"));
+    assertEquals(1_000_000L, range.get("max"));
+    assertEquals(new BigDecimal("30000"), range.get("actualMin"));
+    assertEquals(new BigDecimal("730000"), range.get("actualMax"));
+
+    when(db.rows(contains("AS maxPrice")))
+        .thenReturn(List.of(Map.of("minPrice", new BigDecimal("150000"), "maxPrice", new BigDecimal("1250000"))));
+    var staffFilters = controller.staffFilters();
+    @SuppressWarnings("unchecked")
+    var staffRange = (Map<String, Object>) staffFilters.get("priceRange");
+    assertEquals(1_300_000L, staffRange.get("max"));
+  }
 }

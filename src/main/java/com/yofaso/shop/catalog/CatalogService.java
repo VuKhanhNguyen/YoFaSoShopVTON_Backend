@@ -69,7 +69,7 @@ public class CatalogService {
     String vton = vtonCategory == null ? "" : vtonCategory;
     String gen = gender == null ? "" : gender;
 
-    String where=" WHERE (?='' OR TenSanPham LIKE ?)"
+    String where=" WHERE (?='' OR TenSanPham LIKE ? OR MaSanPham LIKE ? OR EXISTS(SELECT 1 FROM BienTheSanPham bq WHERE bq.MaSanPham=SanPham.MaSanPham AND bq.MaQuanLyHangHoa LIKE ?))"
       +" AND (?='' OR MaDanhMuc=? OR MaDanhMuc IN (SELECT d.MaDanhMuc FROM DanhMuc d WHERE d.MaDanhMucCha=? OR d.MaDanhMucCha IN (SELECT sub.MaDanhMuc FROM DanhMuc sub WHERE sub.MaDanhMucCha=?)))"
       +" AND (?='' OR ChatLieu=?)"
       +" AND (?='' OR KieuDang=?)"
@@ -84,7 +84,7 @@ public class CatalogService {
       +" AND COALESCE(b.GiaKhuyenMai,b.GiaNiemYet)>=? AND COALESCE(b.GiaKhuyenMai,b.GiaNiemYet)<=?))";
     String visibleStatus=staff ? status : "DANG_KINH_DOANH";
     boolean noSkuFilter=staff && size.isEmpty() && color.isEmpty() && min.signum()==0 && max.compareTo(new BigDecimal("9999999999"))==0;
-    Object[] args={q,"%"+q+"%",category,category,category,category,material,material,fit,fit,pattern,pattern,visibleStatus,visibleStatus,
+    Object[] args={q,"%"+q+"%","%"+q+"%","%"+q+"%",category,category,category,category,material,material,fit,fit,pattern,pattern,visibleStatus,visibleStatus,
       vton,vton,gen,gen,gen,noSkuFilter,size,size,color,"%"+color+"%",color,color,min,max};
     var all = new ArrayList<>(Arrays.asList(args));
     all.add(limit);
@@ -120,10 +120,13 @@ public class CatalogService {
     String marks = String.join(",", Collections.nCopies(ids.length, "?"));
 
     Map<String, Object> minPrices = new HashMap<>();
+    Map<String, Object> maxPrices = new HashMap<>();
     Map<String, Object> origPrices = new HashMap<>();
-    for (var row : db.rows("SELECT MaSanPham AS productId,MIN(COALESCE(GiaKhuyenMai,GiaNiemYet)) AS minPrice,MAX(GiaNiemYet) AS originalPrice FROM BienTheSanPham WHERE MaSanPham IN (" + marks + ")" + (staff ? "" : " AND TrangThai<>'NGUNG_BAN'") + " GROUP BY MaSanPham", ids)) {
-      minPrices.put(row.get("productId").toString(), row.get("minPrice"));
-      origPrices.put(row.get("productId").toString(), row.get("originalPrice"));
+    for (var row : db.rows("SELECT MaSanPham AS productId,MIN(COALESCE(GiaKhuyenMai,GiaNiemYet)) AS minPrice,MAX(COALESCE(GiaKhuyenMai,GiaNiemYet)) AS maxPrice,MAX(GiaNiemYet) AS originalPrice FROM BienTheSanPham WHERE MaSanPham IN (" + marks + ")" + (staff ? "" : " AND TrangThai<>'NGUNG_BAN'") + " GROUP BY MaSanPham", ids)) {
+      String pid = row.get("productId").toString();
+      minPrices.put(pid, row.get("minPrice"));
+      maxPrices.put(pid, row.get("maxPrice"));
+      origPrices.put(pid, row.get("originalPrice"));
     }
 
     Map<String, String> covers = new HashMap<>();
@@ -131,8 +134,15 @@ public class CatalogService {
       covers.putIfAbsent(row.get("productId").toString(), "/api/v1/catalog/images/" + row.get("imageId") + "/content?kind=original");
 
     Map<String, String> skus = new HashMap<>();
-    for (var row : db.rows("SELECT MaSanPham AS productId,MaQuanLyHangHoa AS sku FROM BienTheSanPham WHERE MaSanPham IN (" + marks + ") ORDER BY MaBienThe", ids))
-      skus.putIfAbsent(row.get("productId").toString(), String.valueOf(row.get("sku")));
+    Map<String, List<String>> allSkus = new HashMap<>();
+    for (var row : db.rows("SELECT MaSanPham AS productId,MaQuanLyHangHoa AS sku FROM BienTheSanPham WHERE MaSanPham IN (" + marks + ") ORDER BY MaBienThe", ids)) {
+      String pid = row.get("productId").toString();
+      String skuVal = String.valueOf(row.get("sku"));
+      skus.putIfAbsent(pid, skuVal);
+      if (!skuVal.isBlank() && !"null".equalsIgnoreCase(skuVal)) {
+        allSkus.computeIfAbsent(pid, k -> new ArrayList<>()).add(skuVal);
+      }
+    }
 
     Map<String, Object> ratings = new HashMap<>();
     Map<String, Object> reviewCounts = new HashMap<>();
@@ -164,8 +174,10 @@ public class CatalogService {
       String id = item.get("productId").toString();
       item.put("gender", resolveGender(Db.text(item, "categoryId"), catParents));
       BigDecimal minP = minPrices.get(id) != null ? new BigDecimal(minPrices.get(id).toString()) : null;
+      BigDecimal maxP = maxPrices.get(id) != null ? new BigDecimal(maxPrices.get(id).toString()) : minP;
       BigDecimal origP = origPrices.get(id) != null ? new BigDecimal(origPrices.get(id).toString()) : null;
       item.put("minPrice", minP);
+      item.put("maxPrice", maxP);
       item.put("originalPrice", origP);
       boolean hasDiscount = origP != null && minP != null && origP.compareTo(minP) > 0;
       item.put("hasDiscount", hasDiscount);
@@ -178,6 +190,7 @@ public class CatalogService {
       if (staff && cover != null)
         item.put("adminCoverUrl", cover.replace("/catalog/images/", "/admin/products/" + id + "/images/"));
       item.put("sku", skus.getOrDefault(id, id));
+      item.put("skus", allSkus.getOrDefault(id, List.of()));
       Number avgR = (Number) ratings.get(id);
       item.put("avgRating", avgR != null ? avgR.doubleValue() : 0.0);
       Number rCount = (Number) reviewCounts.get(id);

@@ -56,7 +56,10 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
       {"CHO_XU_LY_LOI","Chờ xử lý hàng lỗi"},{"PHUC_HOI_TON_KHO","Đã sửa & nhập lại kho bán"},{"DA_THANH_LY","Đã thanh lý"},{"DA_XUAT_HUY","Đã xuất hủy"},
       {"HEN_LAI","Hẹn giao lại"},{"HOAN_TRA","Hoàn trả về kho"},
       {"KHONG_NGHE_MAY","Khách không nghe máy"},{"HEN_GIAO_LAI","Khách hẹn giao lại"},{"SAI_DIA_CHI","Sai địa chỉ giao hàng"},{"TU_CHOI_NHAN","Khách từ chối nhận hàng"},
-      {"ROLE_WALK_IN_CUSTOMER","Khách vãng lai"},{"CONG_MUA_HANG","Tích điểm mua hàng"},{"DOI_GIAM_GIA","Đổi điểm giảm giá"},{"HOAN_DOI_DIEM","Hoàn điểm đã đổi"},{"THU_HOI_CONG_DIEM","Thu hồi điểm đã cộng"}
+      {"ROLE_WALK_IN_CUSTOMER","Khách vãng lai"},{"CONG_MUA_HANG","Tích điểm mua hàng"},{"DOI_GIAM_GIA","Đổi điểm giảm giá"},{"HOAN_DOI_DIEM","Hoàn điểm đã đổi"},{"THU_HOI_CONG_DIEM","Thu hồi điểm đã cộng"},
+      {"THU","Phiếu thu két"},{"CHI","Phiếu chi két"},{"BO_SUNG_TIEN_LE","Tiếp tiền lẻ đầu/giữa ca"},{"NOP_KET_TONG","Rút nộp két tổng"},{"HOAN_TIEN_TRA_HANG","Hoàn tiền mặt trả hàng"},{"CHI_VAN_HANH","Chi vặt vận hành"},
+      {"NOI_TINH","Nội tỉnh"},{"LIEN_TINH","Liên tỉnh"},{"TOAN_QUOC","Toàn quốc"},
+      {"NOI_THANH_DA_NANG","Nội thành Đà Nẵng"},{"CAN_VUNG_MIEN_TRUNG","Miền Trung cận vùng"},{"LIEN_MIEN","Liên miền toàn quốc"}
     };
     for(var pair:other) labels.put(pair[0],pair[1]);
     LABELS=Collections.unmodifiableMap(labels);
@@ -87,7 +90,7 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
     if(!(value instanceof Map<?,?> map)) return value;
     var result=new LinkedHashMap<String,Object>();
     map.forEach((key,item) -> result.put(key.toString(),decorate(item)));
-    for(String key:List.of("fit","waist","length","pattern","vtonCategory","subtype","status","paymentStatus","paymentMethod","method","collectedMethod","settlementStatus","disposition","channel","membership","tier","rank","sentiment","stage","gender","frame","size","type")) {
+    for(String key:List.of("fit","waist","length","pattern","vtonCategory","subtype","status","paymentStatus","paymentMethod","method","collectedMethod","settlementStatus","disposition","channel","membership","tier","rank","sentiment","stage","gender","frame","size","type","category","serviceType")) {
       Object code=map.get(key);
       if(code instanceof String && LABELS.containsKey(code)) result.put(key+"Label",LABELS.get(code));
     }

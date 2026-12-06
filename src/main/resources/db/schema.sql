@@ -27,6 +27,7 @@ CREATE TABLE NguoiDung (
     TrangThaiHoatDong ENUM('HOAT_DONG', 'KHOA_TAM_THOI') NOT NULL DEFAULT 'HOAT_DONG' COMMENT 'Trạng thái tài khoản',
     PhienBanXacThuc INT NOT NULL DEFAULT 0 COMMENT 'Bộ đếm thu hồi JWT tức thì khi đổi mật khẩu/quyền/khóa tài khoản',
     CauHinhThongBao JSON NULL DEFAULT NULL COMMENT 'Tùy chọn bật/tắt 6 nhóm thông báo (NULL = mặc định bật tất cả)',
+    KhuVucPhuTrach VARCHAR(255) NULL DEFAULT NULL COMMENT 'Danh sách quận/phường phụ trách giao hàng của shipper nội bộ (VD: Hải Châu, Thanh Khê)',
     NgayTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm đăng ký',
     NgayCapNhat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Thời điểm cập nhật gần nhất',
     CONSTRAINT PK_NguoiDung PRIMARY KEY (MaNguoiDung),
@@ -245,6 +246,8 @@ CREATE TABLE DonHang (
     MaThuNgan VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung là Thu ngân lập đơn (NULL nếu online)',
     MaCaLamViec VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu CaLamViecThuNgan gắn đơn POS vào đúng ca mở',
     MaNguoiGiaoHang VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung là Shipper nội bộ giao hàng',
+    MaDonViVanChuyen VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu DonViVanChuyen khi bàn giao đối tác 3PL/đội xe ngoài',
+    MaVanDonNgoai VARCHAR(60) NULL DEFAULT NULL COMMENT 'Mã vận đơn do đối tác vận chuyển 3PL hoặc đội xe gom hàng cấp',
     MaDiaChiGiaoHang VARCHAR(20) NULL COMMENT 'Khóa ngoại tham chiếu SoDiaChi (NULL nếu mua tại quầy)',
     TenNguoiNhan VARCHAR(100) NOT NULL COMMENT 'Họ tên người nhận hàng (hoặc tên khách tại quầy)',
     SoDienThoaiNhan VARCHAR(15) NOT NULL COMMENT 'Số điện thoại nhận hàng/tích điểm',
@@ -558,10 +561,44 @@ CREATE TABLE IF NOT EXISTS TacVuAI (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   COMMENT='Bảng hàng đợi tác vụ AI bền vững hỗ trợ poll FOR UPDATE SKIP LOCKED đa replica';
 
--- Bổ sung ràng buộc khóa ngoại từ DonHang sang CaLamViecThuNgan & QuyetToanCOD (28 bảng)
+-- Bảng 29: PhieuThuChiCa (Phiếu thu/chi tiền mặt két ca POS ngoài đơn hàng & bút toán hoàn tiền trả hàng xuyên ca)
+CREATE TABLE IF NOT EXISTS PhieuThuChiCa (
+    MaPhieuThuChi VARCHAR(20) NOT NULL COMMENT 'Mã phiếu thu/chi két ca (VD: TC00000001)',
+    MaCaLamViec VARCHAR(20) NOT NULL COMMENT 'Khóa ngoại tham chiếu CaLamViecThuNgan phát sinh thu/chi',
+    LoaiPhieu ENUM('THU', 'CHI') NOT NULL COMMENT 'THU: nộp/tiếp tiền mặt vào két; CHI: rút/chi/hoàn tiền mặt từ két',
+    HangMuc ENUM('BO_SUNG_TIEN_LE', 'NOP_KET_TONG', 'HOAN_TIEN_TRA_HANG', 'CHI_VAN_HANH', 'KHAC') NOT NULL DEFAULT 'KHAC' COMMENT 'Phân loại nghiệp vụ thu/chi két ca',
+    SoTien DECIMAL(12, 2) NOT NULL COMMENT 'Số tiền mặt phát sinh (> 0)',
+    MaDonHangLienQuan VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu DonHang nếu là bút toán hoàn tiền trả hàng tại quầy',
+    LyDo VARCHAR(255) NOT NULL COMMENT 'Lý do chi tiết phục vụ kiểm toán duyệt ca',
+    MaNguoiTao VARCHAR(20) NULL DEFAULT NULL COMMENT 'Khóa ngoại tham chiếu NguoiDung lập phiếu',
+    ThoiGianTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm ghi nhận phiếu thu/chi',
+    CONSTRAINT PK_PhieuThuChiCa PRIMARY KEY (MaPhieuThuChi),
+    CONSTRAINT FK_PhieuThuChiCa_CaLamViec FOREIGN KEY (MaCaLamViec) REFERENCES CaLamViecThuNgan(MaCaLamViec) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT FK_PhieuThuChiCa_DonHang FOREIGN KEY (MaDonHangLienQuan) REFERENCES DonHang(MaDonHang) ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT FK_PhieuThuChiCa_NguoiTao FOREIGN KEY (MaNguoiTao) REFERENCES NguoiDung(MaNguoiDung) ON DELETE SET NULL ON UPDATE CASCADE,
+    CONSTRAINT CHK_PhieuThuChiCa_SoTien CHECK (SoTien > 0)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng sổ quỹ thu/chi tiền mặt ngoài đơn và hoàn tiền trả hàng trong ca POS';
+
+-- Bảng 30: DonViVanChuyen (Danh mục đối tác vận chuyển 3PL / đội xe gom hàng liên tỉnh)
+CREATE TABLE IF NOT EXISTS DonViVanChuyen (
+    MaDonViVanChuyen VARCHAR(20) NOT NULL COMMENT 'Mã đơn vị vận chuyển đối tác (VD: DV00000001)',
+    TenDonVi VARCHAR(120) NOT NULL COMMENT 'Tên hiển thị đối tác 3PL / nhà xe gom hàng (VD: GHN, GHTK, Viettel Post)',
+    LoaiDichVu ENUM('NOI_TINH', 'LIEN_TINH', 'TOAN_QUOC') NOT NULL DEFAULT 'TOAN_QUOC' COMMENT 'Phạm vi tuyến phục vụ của đối tác',
+    SoDienThoaiLienHe VARCHAR(20) NULL DEFAULT NULL COMMENT 'Hotline hoặc SĐT điều phối của đối tác',
+    MauUrlTraCuu VARCHAR(255) NULL DEFAULT NULL COMMENT 'Mẫu URL tra cứu vận đơn (dùng {code} thay bằng MaVanDonNgoai)',
+    DangHoatDong TINYINT(1) NOT NULL DEFAULT 1 COMMENT '1: Đang hợp tác, 0: Ngừng hợp tác',
+    NgayTao DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'Thời điểm thêm đối tác',
+    NgayCapNhat DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'Thời điểm cập nhật gần nhất',
+    CONSTRAINT PK_DonViVanChuyen PRIMARY KEY (MaDonViVanChuyen)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='Bảng danh mục đối tác vận chuyển bên thứ 3 (3PL) và đội xe tải gom hàng liên tỉnh';
+
+-- Bổ sung ràng buộc khóa ngoại từ DonHang sang CaLamViecThuNgan, QuyetToanCOD & DonViVanChuyen (30 bảng)
 ALTER TABLE DonHang
     ADD CONSTRAINT FK_DonHang_CaLamViec FOREIGN KEY (MaCaLamViec) REFERENCES CaLamViecThuNgan(MaCaLamViec) ON DELETE RESTRICT ON UPDATE CASCADE,
-    ADD CONSTRAINT FK_DonHang_QuyetToan FOREIGN KEY (MaQuyetToan) REFERENCES QuyetToanCOD(MaQuyetToan) ON DELETE SET NULL ON UPDATE CASCADE;
+    ADD CONSTRAINT FK_DonHang_QuyetToan FOREIGN KEY (MaQuyetToan) REFERENCES QuyetToanCOD(MaQuyetToan) ON DELETE SET NULL ON UPDATE CASCADE,
+    ADD CONSTRAINT FK_DonHang_DonViVanChuyen FOREIGN KEY (MaDonViVanChuyen) REFERENCES DonViVanChuyen(MaDonViVanChuyen) ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- -------------------------------------------------------------------------------------
 -- TỐI ƯU HÓA CHỈ MỤC TÌM KIẾM (INDEX CHO HIỆU NĂNG TRUY VẤN CAO)
@@ -606,6 +643,11 @@ CREATE INDEX IDX_PhieuKiemKeKho_TrangThai_ThoiGian ON PhieuKiemKeKho(TrangThai, 
 CREATE INDEX IDX_TacVuAI_Poll ON TacVuAI(TrangThai, ThoiGianThuLaiTiep);
 CREATE INDEX IDX_TacVuAI_NguoiDung_TrangThai ON TacVuAI(MaNguoiDung, TrangThai);
 CREATE INDEX IDX_TacVuAI_TaiNguyen ON TacVuAI(MaTaiNguyen, LoaiTacVu);
+CREATE INDEX IDX_DonHang_DonViVanChuyen ON DonHang(MaDonViVanChuyen);
+CREATE INDEX IDX_DonHang_MaVanDonNgoai ON DonHang(MaVanDonNgoai);
+CREATE INDEX IDX_PhieuThuChiCa_CaLamViec_ThoiGian ON PhieuThuChiCa(MaCaLamViec, ThoiGianTao DESC);
+CREATE INDEX IDX_PhieuThuChiCa_DonHang ON PhieuThuChiCa(MaDonHangLienQuan);
+CREATE INDEX IDX_DonViVanChuyen_HoatDong ON DonViVanChuyen(DangHoatDong, LoaiDichVu);
 
 -- =====================================================================================
 

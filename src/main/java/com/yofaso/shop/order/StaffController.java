@@ -2138,14 +2138,17 @@ public class StaffController {
             + ") THEN 'VANG_LAI' ELSE COALESCE(u.HangThanhVien, 'VANG_LAI') END";
     List<Map<String, Object>> customers =
         db.rows(
-            "SELECT " + customerTierExpr + " AS tier, "
-                + "COUNT(DISTINCT d.MaDonHang) AS orderCount, "
-                + "COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS totalRevenue "
+            "SELECT t.tier, COUNT(DISTINCT t.orderId) AS orderCount, COALESCE(SUM(t.revenue), 0) AS totalRevenue "
+                + "FROM ("
+                + "SELECT " + customerTierExpr + " AS tier, "
+                + "d.MaDonHang AS orderId, "
+                + "(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia) AS revenue "
                 + "FROM DonHang d "
                 + "LEFT JOIN NguoiDung u ON u.MaNguoiDung = d.MaNguoiDung "
                 + "LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT'" + df
-                + " GROUP BY " + customerTierExpr,
+                + ") t "
+                + "GROUP BY t.tier",
             dArgs);
 
     long totalOrders = db.count("SELECT COUNT(*) FROM DonHang d WHERE 1=1" + df, dArgs);
@@ -2317,16 +2320,22 @@ public class StaffController {
 
     var abRows =
         db.rows(
-            "SELECT CASE WHEN EXISTS (SELECT 1 FROM ChiTietDonHang c WHERE c.MaDonHang=d.MaDonHang AND c.MaPhienThuDo IS NOT NULL)"
-                + " THEN 'VTON' ELSE 'NON_VTON' END AS grp,"
+            "SELECT t.grp,"
                 + " COUNT(*) AS orderCount,"
-                + " SUM(CASE WHEN d.TrangThaiDonHang='HOAN_TAT' THEN 1 ELSE 0 END) AS completedCount,"
-                + " SUM(CASE WHEN d.TrangThaiDonHang='TRA_HANG' THEN 1 ELSE 0 END) AS returnedCount,"
-                + " COALESCE(SUM(CASE WHEN d.TrangThaiDonHang='HOAN_TAT' THEN (COALESCE(ct.subtotal,0) + d.PhiVanChuyen - d.TienGiamGia) ELSE 0 END), 0) AS revenue"
+                + " SUM(t.isCompleted) AS completedCount,"
+                + " SUM(t.isReturned) AS returnedCount,"
+                + " COALESCE(SUM(t.revenue), 0) AS revenue"
+                + " FROM ("
+                + "SELECT CASE WHEN EXISTS (SELECT 1 FROM ChiTietDonHang c WHERE c.MaDonHang=d.MaDonHang AND c.MaPhienThuDo IS NOT NULL)"
+                + " THEN 'VTON' ELSE 'NON_VTON' END AS grp,"
+                + " CASE WHEN d.TrangThaiDonHang='HOAN_TAT' THEN 1 ELSE 0 END AS isCompleted,"
+                + " CASE WHEN d.TrangThaiDonHang='TRA_HANG' THEN 1 ELSE 0 END AS isReturned,"
+                + " CASE WHEN d.TrangThaiDonHang='HOAN_TAT' THEN (COALESCE(ct.subtotal,0) + d.PhiVanChuyen - d.TienGiamGia) ELSE 0 END AS revenue"
                 + " FROM DonHang d"
                 + " LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang"
                 + " WHERE d.NgayTao >= CURRENT_TIMESTAMP - INTERVAL ? DAY AND d.TrangThaiDonHang <> 'DA_HUY'"
-                + " GROUP BY grp",
+                + ") t"
+                + " GROUP BY t.grp",
             windowDays);
     Map<String, Object> vtonAb = emptyAbBucket();
     Map<String, Object> nonVtonAb = emptyAbBucket();

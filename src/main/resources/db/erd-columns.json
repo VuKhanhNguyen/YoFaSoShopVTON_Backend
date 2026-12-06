@@ -21,6 +21,7 @@
     "TrangThaiHoatDong",
     "PhienBanXacThuc",
     "CauHinhThongBao",
+    "KhuVucPhuTrach",
     "NgayTao",
     "NgayCapNhat"
   ],
@@ -151,6 +152,8 @@
     "MaThuNgan",
     "MaCaLamViec",
     "MaNguoiGiaoHang",
+    "MaDonViVanChuyen",
+    "MaVanDonNgoai",
     "MaDiaChiGiaoHang",
     "TenNguoiNhan",
     "SoDienThoaiNhan",
@@ -332,5 +335,26 @@
     "SoLanThu",
     "ThoiGianThuLaiTiep",
     "ThoiGianTao"
+  ],
+  "PhieuThuChiCa": [
+    "MaPhieuThuChi",
+    "MaCaLamViec",
+    "LoaiPhieu",
+    "HangMuc",
+    "SoTien",
+    "MaDonHangLienQuan",
+    "LyDo",
+    "MaNguoiTao",
+    "ThoiGianTao"
+  ],
+  "DonViVanChuyen": [
+    "MaDonViVanChuyen",
+    "TenDonVi",
+    "LoaiDichVu",
+    "SoDienThoaiLienHe",
+    "MauUrlTraCuu",
+    "DangHoatDong",
+    "NgayTao",
+    "NgayCapNhat"
   ]
 }

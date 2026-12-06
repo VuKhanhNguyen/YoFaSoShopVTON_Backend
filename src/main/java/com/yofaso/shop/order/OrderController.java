@@ -24,6 +24,14 @@ public class OrderController {
   }
 
   @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+  public record CancelRequest(@Size(max = 255) String reason) {}
+
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+  public record ReturnRequest(
+      @NotBlank @Size(max = 255) String reason,
+      @Pattern(regexp = "^(SHOWROOM|WAREHOUSE)$") String returnMethod) {}
+
+  @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
   public record Checkout(
       @Size(max = 20) String addressId,
       @NotEmpty @Size(max = 50) List<@Valid Item> items,
@@ -36,7 +44,8 @@ public class OrderController {
           String paymentMethod,
       @Size(max = 20) String sessionId,
       @Min(0) @Max(500) Integer redeemPoints,
-      Boolean useLoyaltyPoints) {
+      Boolean useLoyaltyPoints,
+      @Size(max = 120) String province) {
     public Checkout(
         String addressId,
         List<Item> items,
@@ -44,7 +53,7 @@ public class OrderController {
         String customerId,
         BigDecimal cashReceived,
         String paymentMethod) {
-      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, null, null, null);
+      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, null, null, null, null);
     }
 
     public Checkout(
@@ -55,7 +64,20 @@ public class OrderController {
         BigDecimal cashReceived,
         String paymentMethod,
         String sessionId) {
-      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, sessionId, null, null);
+      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, sessionId, null, null, null);
+    }
+
+    public Checkout(
+        String addressId,
+        List<Item> items,
+        String voucher,
+        String customerId,
+        BigDecimal cashReceived,
+        String paymentMethod,
+        String sessionId,
+        Integer redeemPoints,
+        Boolean useLoyaltyPoints) {
+      this(addressId, items, voucher, customerId, cashReceived, paymentMethod, sessionId, redeemPoints, useLoyaltyPoints, null);
     }
   }
 
@@ -193,24 +215,44 @@ public class OrderController {
     return orders.detail(id);
   }
 
-  /** Khách chỉ hủy trước khi đóng gói, hoàn tồn nguyên tử. */
+  /** Khách chỉ hủy trước khi đóng gói, hoàn tồn nguyên tử và lưu lý do hủy nếu có. */
   @PostMapping("/orders/{id}/cancel")
-  public Map<String, Object> cancel(Authentication a, @PathVariable String id) {
-    return orders.cancel(id, a.getName(), true, false);
+  public Map<String, Object> cancel(
+      Authentication a,
+      @PathVariable String id,
+      @Valid @RequestBody(required = false) CancelRequest body) {
+    return orders.cancel(id, a.getName(), true, false, true, body == null ? null : body.reason(), null);
   }
 
-  /** Voucher đang hiệu lực, không lộ dữ liệu tài chính nội bộ. */
+  /** Khách gửi yêu cầu đổi/trả hàng trong vòng 7 ngày kể từ khi đơn hoàn tất. */
+  @PostMapping("/orders/{id}/return-request")
+  public Map<String, Object> returnRequest(
+      Authentication a,
+      @PathVariable String id,
+      @Valid @RequestBody ReturnRequest body) {
+    return orders.requestReturn(id, a.getName(), body.reason(), body.returnMethod());
+  }
+
+  /** Voucher đang hiệu lực theo kênh (ONLINE/POS) và ngữ cảnh khách hàng (đồng bộ 2 chiều Mobile <-> POS). */
   @GetMapping("/promotions")
-  public List<Map<String, Object>> promotions() {
-    return db.rows(
-        "SELECT MaPhieuGiamGia AS code,TenChuongTrinh AS name,LoaiGiamGia AS type,GiaTriGiam AS"
-            + " value,GiaTriDonHangToiThieu AS minimumTotal,GiamToiDa AS maxDiscount,NgayKetThuc AS"
-            + " expiresAt FROM KhuyenMai WHERE TrangThai='DANG_DIEN_RA' AND"
-            + " NgayBatDau<=CURRENT_TIMESTAMP AND NgayKetThuc>=CURRENT_TIMESTAMP AND"
-            + " SoLuongDaDung<SoLuongPhatHanh");
+  public List<Map<String, Object>> promotions(
+      Authentication a,
+      @RequestParam(defaultValue = "ONLINE") String channel,
+      @RequestParam(required = false) String customerId,
+      @RequestParam(required = false) BigDecimal subtotal) {
+    boolean isStaff =
+        a != null
+            && a.getAuthorities().stream()
+                .anyMatch(
+                    g -> Set.of("ROLE_SHOP_ADMIN", "ROLE_STAFF_CASHIER").contains(g.getAuthority()));
+    String resolvedCustomer =
+        isStaff
+            ? (customerId != null && !customerId.isBlank() ? customerId.trim() : null)
+            : (a != null ? a.getName() : null);
+    return orders.listPromotions(channel, resolvedCustomer, subtotal);
   }
 
-  /** Xem giảm giá Combo VTON -5% + Voucher + phí ship theo giá server, chưa tiêu lượt voucher. */
+  /** Xem giảm giá Combo VTON -5% + Voucher + phí ship 3 vùng theo giá server, chưa tiêu lượt voucher. */
   @PostMapping("/promotions/quote")
   public Map<String, Object> quote(@Valid @RequestBody Checkout b, Authentication a) {
     boolean isPosStaff =
@@ -220,6 +262,13 @@ public class OrderController {
                 .anyMatch(
                     g -> Set.of("ROLE_SHOP_ADMIN", "ROLE_STAFF_CASHIER").contains(g.getAuthority()));
     String customerId = isPosStaff ? b.customerId() : (a != null ? a.getName() : null);
+    String province = b.province();
+    if (!isPosStaff && (province == null || province.isBlank()) && b.addressId() != null && !b.addressId().isBlank() && a != null) {
+      var addrRows = db.rows("SELECT TinhThanhPho FROM SoDiaChi WHERE MaDiaChi=? AND MaNguoiDung=?", b.addressId(), a.getName());
+      if (!addrRows.isEmpty()) {
+        province = Db.text(addrRows.getFirst(), "TinhThanhPho");
+      }
+    }
     return orders.quoteOrder(
         customerId,
         b.items(),
@@ -228,6 +277,7 @@ public class OrderController {
         b.redeemPoints(),
         Boolean.TRUE.equals(b.useLoyaltyPoints()),
         isPosStaff,
-        false);
+        false,
+        province);
   }
 }

@@ -110,7 +110,7 @@ public class ChatService {
       @Value("${app.support.email:nguyenvukhanh392@gmail.com}") String email,
       @Value("${app.support.hours:08:00 - 22:00 (Thứ 2 - Chủ nhật)}") String hours,
       @Value("${app.support.showroom-name:YoFaSo Atelier Đà Nẵng}") String showroomName,
-      @Value("${app.support.showroom-address:48 Cao Thắng, Hải Châu, Đà Nẵng}") String showroomAddress) {
+      @Value("${app.support.showroom-address:162 Lê Duẩn, Hải Châu, Đà Nẵng}") String showroomAddress) {
     this.db = db;
     this.media = media;
     this.openRouter = openRouter;
@@ -591,7 +591,7 @@ public class ChatService {
     sb.append("- Email CSKH: ").append(email).append("\n");
     sb.append("- Giờ làm việc: ").append(hours).append("\n");
     sb.append("- Showroom: ").append(showroomName).append(" — ").append(showroomAddress).append("\n");
-    sb.append("- Chính sách đổi trả O2O: Miễn phí đổi size/mẫu trong 30 ngày (đổi online hoặc mang trực tiếp ra Showroom kèm mã đơn DH...).\n");
+    sb.append("- Chính sách đổi trả O2O: Miễn phí đổi size/mẫu trong 7 ngày (đổi online hoặc mang trực tiếp ra Showroom kèm mã đơn DH...).\n");
     sb.append("- Chính sách điểm thưởng & Hội viên: Tích 1 điểm cho mỗi 10.000đ tiền hàng thực trả (sau giảm giá, không tính phí ship) cho cả khách có tài khoản và khách vãng lai đã lưu SĐT. Đổi điểm giảm giá theo bội số 10 điểm = 1.000đ (tối đa 500 điểm = 50.000đ/đơn; không trừ vào phí vận chuyển). Xét hạng thành viên (Đồng <100, Bạc 100–299, Vàng 300–499, Kim cương >=500) theo tổng điểm tích lũy trọn đời từ các đơn hoàn tất nên đổi điểm không làm tụt hay chậm lên hạng.\n");
     sb.append("- Ưu đãi sinh nhật BIRTHDAY15: Hội viên có tài khoản được giảm 15% (tối đa 150.000đ) cho 1 đơn hàng bất kỳ trong suốt tháng sinh nhật (mỗi năm 1 lần).\n");
     sb.append("- Bảng quy đổi size tham khảo: XS (<45kg, <1m55), S (45-52kg, 1m55-1m62), M (52-60kg, 1m60-1m68), L (60-68kg, 1m66-1m74), XL (68-78kg, 1m72-1m80), XXL (>78kg).\n\n");
@@ -806,7 +806,7 @@ public class ChatService {
           "Bạn có thể liên hệ trực tiếp Chủ shop YoFaSo qua Hotline/Zalo " + hotline
               + " hoặc Email " + email + " (" + hours + "). "
               + "Showroom: " + showroomName + " (" + showroomAddress + "). "
-              + "Shop hỗ trợ đổi size/mẫu miễn phí trong 30 ngày cả Online và tại Showroom ạ!";
+              + "Shop hỗ trợ đổi size/mẫu miễn phí trong 7 ngày cả Online và tại Showroom ạ!";
       case "TRA_CUU_DON_HANG" -> {
         if (userId == null || userId.isBlank()) {
           yield "Để tra cứu chi tiết đơn hàng cá nhân, bạn vui lòng đăng nhập tài khoản YoFaSo Shop trước nhé. Bạn cũng có thể nhắn trực tiếp ở tab \"Chủ shop\" sau khi đăng nhập ạ!";
@@ -1035,7 +1035,7 @@ public class ChatService {
 
   private static List<String> buildQuickReplies(String intent) {
     return switch (intent) {
-      case "TRA_CUU_DON_HANG" -> List.of("Chính sách đổi trả 30 ngày", "Liên hệ Chủ shop", "Xem ưu đãi hiện có");
+      case "TRA_CUU_DON_HANG" -> List.of("Chính sách đổi trả 7 ngày", "Liên hệ Chủ shop", "Xem ưu đãi hiện có");
       case "CHINH_SACH_LIEN_HE" -> List.of("Tìm áo sơ mi đang bán", "Tư vấn chọn size", "Địa chỉ Showroom");
       case "TU_VAN_SIZE_MAU" -> List.of("Gợi ý phối đồ công sở", "Mẫu áo đang giảm giá", "Liên hệ Chủ shop");
       default -> List.of("Tư vấn chọn size", "Cách phối đồ tôn dáng", "Mã giảm giá hiện có", "Liên hệ Chủ shop");

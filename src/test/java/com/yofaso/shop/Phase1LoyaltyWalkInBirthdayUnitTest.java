@@ -132,6 +132,43 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
     var tenKCheckout = new OrderController.Checkout(
         null, List.of(new OrderController.Item("BT_60K", 1)), null, "ND00000027", BigDecimal.valueOf(10_000), "VIETQR", null, 500, true);
     assertDoesNotThrow(() -> orders.create("ND00000003", "key-10k", tenKCheckout, true));
+
+    // Chặn chọn DIEM_THUONG làm phương thức thanh toán khi đơn vẫn còn tiền > 0đ
+    var invalidPointsMethod = new OrderController.Checkout(
+        null, List.of(new OrderController.Item("BT_60K", 1)), null, "ND00000027", BigDecimal.ZERO, "DIEM_THUONG", null, 500, true);
+    Problem pmErr = assertThrows(
+        Problem.class,
+        () -> orders.create("ND00000003", "key-points-method-nonzero", invalidPointsMethod, true));
+    assertEquals(422, pmErr.status);
+    assertEquals("PAYMENT_METHOD_INVALID", pmErr.code);
+
+    // Đơn online 0đ hoàn toàn do voucher (redeemedPoints = 0) -> DA_THANH_TOAN, SoTienThuHo = 0, KHÔNG gán DIEM_THUONG
+    when(keys.resourceId(anyString(), anyString(), eq("key-voucher-zero"), eq("DH"))).thenReturn("DH00000102");
+    when(db.one(contains("FROM SoDiaChi"), eq("DC00000001"), eq("ND00000027")))
+        .thenReturn(Db.row("TenNguoiNhan", "Nguyễn Vũ Khanh", "SoDienThoaiNhan", "0795605214",
+            "SoNhaTenDuong", "48 Cao Thắng", "PhuongXa", "Hải Châu", "TinhThanhPho", "Đà Nẵng"));
+    when(db.one(contains("FROM BienTheSanPham b JOIN SanPham p"), eq("BT_1M")))
+        .thenReturn(Db.row("MaBienThe", "BT_1M", "TenSanPham", "Áo Khoác 1M", "TenMau", "Đen", "KichCo", "M",
+            "TrangThaiSanPham", "DANG_KINH_DOANH", "TrangThai", "DANG_BAN", "GiaNiemYet", BigDecimal.valueOf(1_000_000), "SoLuongTonKho", 5));
+    when(db.rows(contains("FROM KhuyenMai WHERE MaPhieuGiamGia=?"), eq("FREEALL")))
+        .thenReturn(List.of(Db.row(
+            "MaKhuyenMai", "KM000099", "MaPhieuGiamGia", "FREEALL", "TenChuongTrinh", "Giảm 100%",
+            "LoaiGiamGia", "PHAN_TRAM", "GiaTriGiam", BigDecimal.valueOf(100),
+            "GiaTriDonHangToiThieu", BigDecimal.ZERO, "GiamToiDa", BigDecimal.valueOf(2_000_000),
+            "SoLuongDaDung", 0, "SoLuongPhatHanh", 100)));
+    when(db.one(startsWith(OrderService.SUMMARY), eq("DH00000102")))
+        .thenReturn(Db.row("orderId", "DH00000102", "status", "CHO_XAC_NHAN", "paymentMethod", "COD_TIEN_MAT_KHI_NHAN",
+            "paymentStatus", "DA_THANH_TOAN", "discount", BigDecimal.valueOf(1_000_000), "shippingFee", BigDecimal.ZERO));
+    when(db.rows(contains("FROM ChiTietDonHang c WHERE c.MaDonHang=?"), eq("DH00000102"))).thenReturn(List.of());
+    var voucherZeroCheckout = new OrderController.Checkout(
+        "DC00000001", List.of(new OrderController.Item("BT_1M", 1)), "FREEALL", null, null, "COD", null, 0, false);
+    orders.create("ND00000027", "key-voucher-zero", voucherZeroCheckout, false);
+    verify(db).exec(
+        contains("INSERT INTO DonHang"),
+        eq("DH00000102"), eq("ND00000027"), eq("ONLINE_APP"), isNull(), isNull(),
+        eq("DC00000001"), eq("Nguyễn Vũ Khanh"), eq("0795605214"), anyString(),
+        eq(new BigDecimal("1000000.00")), eq(BigDecimal.ZERO),
+        eq("COD_TIEN_MAT_KHI_NHAN"), eq("DA_THANH_TOAN"), eq("CHO_XAC_NHAN"), eq(BigDecimal.ZERO), eq("KM000099"), any());
   }
 
   @Test
@@ -413,8 +450,8 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
   @Test
   @SuppressWarnings("unchecked")
   void prefixMapHas25EntriesAndSchemaGuardHandlesWindowsLowercaseTables() throws Exception {
-    assertEquals(25, Db.PREFIX_MAP.size());
-    for (String p : List.of("QT", "GD", "HL", "KK", "PA")) {
+    assertEquals(27, Db.PREFIX_MAP.size());
+    for (String p : List.of("QT", "GD", "HL", "KK", "PA", "TC", "DV")) {
       assertNotNull(Db.PREFIX_MAP.get(p), "Thiếu prefix " + p);
       assertEquals(8, Db.PREFIX_MAP.get(p).digits(), "Prefix " + p + " phải dùng 8 chữ số");
     }
@@ -424,7 +461,9 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
     try (var in = new org.springframework.core.io.ClassPathResource("db/erd-columns.json").getInputStream()) {
       expected = mapper.readValue(in, Map.class);
     }
-    assertEquals(28, expected.size());
+    assertEquals(30, expected.size());
+    assertTrue(expected.containsKey("PhieuThuChiCa"));
+    assertTrue(expected.containsKey("DonViVanChuyen"));
     assertFalse(expected.containsKey("TepPhuongTien"));
 
     // Mô phỏng MySQL trên Windows (lower_case_table_names=1 trả về tên bảng chữ thường)

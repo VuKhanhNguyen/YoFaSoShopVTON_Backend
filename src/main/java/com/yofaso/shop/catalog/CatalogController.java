@@ -124,9 +124,11 @@ public class CatalogController {
       @RequestParam(defaultValue="") String q,@RequestParam(defaultValue="") String categoryId,
       @RequestParam(defaultValue="") String color,@RequestParam(defaultValue="") String material,
       @RequestParam(defaultValue="") String fit,@RequestParam(defaultValue="") String pattern,
-      @RequestParam(defaultValue="") String status) {
-    @SuppressWarnings("unchecked") var items=(List<Map<String,Object>>)service.browse(q,categoryId,"",color,BigDecimal.ZERO,
-      new BigDecimal("9999999999"),page,size,material,fit,pattern,status,true).get("items");
+      @RequestParam(defaultValue="") String status,
+      @RequestParam(defaultValue="0") BigDecimal minPrice,
+      @RequestParam(defaultValue="9999999999") BigDecimal maxPrice) {
+    @SuppressWarnings("unchecked") var items=(List<Map<String,Object>>)service.browse(q,categoryId,"",color,minPrice,
+      maxPrice,page,size,material,fit,pattern,status,true).get("items");
     return items;
   }
 
@@ -155,6 +157,18 @@ public class CatalogController {
     response.put("categories",db.rows("SELECT MaDanhMuc AS value,TenDanhMuc AS label,MaDanhMucCha AS parentId FROM DanhMuc"+(staff ? "" : " WHERE TrangThai='HIEN_THI'")+" ORDER BY ThuTuHienThi"));
     response.put("sizes",List.of("XS","S","M","L","XL","XXL","FREESIZE"));
     response.put("shelves",db.rows("SELECT DISTINCT ViTriGiaKe AS value,ViTriGiaKe AS label FROM BienTheSanPham WHERE ViTriGiaKe IS NOT NULL AND ViTriGiaKe<>'' ORDER BY ViTriGiaKe"));
+    var priceRows=db.rows(
+        "SELECT COALESCE(MIN(COALESCE(b.GiaKhuyenMai,b.GiaNiemYet)),0) AS minPrice,"
+            + " COALESCE(MAX(COALESCE(b.GiaKhuyenMai,b.GiaNiemYet)),0) AS maxPrice"
+            + " FROM BienTheSanPham b JOIN SanPham p ON p.MaSanPham=b.MaSanPham WHERE 1=1"
+            + active + (staff ? "" : " AND b.TrangThai<>'NGUNG_BAN'"));
+    BigDecimal actualMin = priceRows.isEmpty() || priceRows.getFirst().get("minPrice") == null
+        ? BigDecimal.ZERO : new BigDecimal(priceRows.getFirst().get("minPrice").toString());
+    BigDecimal actualMax = priceRows.isEmpty() || priceRows.getFirst().get("maxPrice") == null
+        ? BigDecimal.ZERO : new BigDecimal(priceRows.getFirst().get("maxPrice").toString());
+    long rawMax = actualMax.longValue();
+    long ceilMax = rawMax <= 0 ? 2_000_000L : Math.max(1_000_000L, ((rawMax + 99_999L) / 100_000L) * 100_000L);
+    response.put("priceRange", Map.of("min", 0, "max", ceilMax, "actualMin", actualMin, "actualMax", actualMax));
     if(staff) response.put("status",VietnameseLabels.options("BAN_NHAP","DANG_XU_LY_AI","DANG_KINH_DOANH","TAM_NGUNG"));
     return response;
   }

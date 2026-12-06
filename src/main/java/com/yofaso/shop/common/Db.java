@@ -10,7 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
-/** SQL tham số hóa, dùng trực tiếp tên bảng ERD 28 bảng; không ghép tên cột từ request. */
+/** SQL tham số hóa, dùng trực tiếp tên bảng ERD 30 bảng; không ghép tên cột từ request. */
 @Repository
 public class Db {
   private static final Logger log = LoggerFactory.getLogger(Db.class);
@@ -21,7 +21,7 @@ public class Db {
 
   public record PrefixMeta(String table, String column, int digits) {}
 
-  /** Cấu hình tiền tố và độ dài số tự tăng cho toàn bộ 25 bảng có khóa chính đơn tự tăng theo ERD 28 bảng. */
+  /** Cấu hình tiền tố và độ dài số tự tăng cho toàn bộ 27 bảng có khóa chính đơn tự tăng theo ERD 30 bảng. */
   public static final Map<String, PrefixMeta> PREFIX_MAP = Map.ofEntries(
       Map.entry("ND", new PrefixMeta("NguoiDung", "MaNguoiDung", 8)),
       Map.entry("LK", new PrefixMeta("LienKetDangNhap", "MaLienKet", 8)),
@@ -47,7 +47,9 @@ public class Db {
       Map.entry("GD", new PrefixMeta("LichSuDiemThuong", "MaGiaoDichDiem", 8)),
       Map.entry("HL", new PrefixMeta("KhoHangLoi", "MaHangLoi", 8)),
       Map.entry("KK", new PrefixMeta("PhieuKiemKeKho", "MaPhieuKiemKe", 8)),
-      Map.entry("PA", new PrefixMeta("TacVuAI", "MaTacVu", 8))
+      Map.entry("PA", new PrefixMeta("TacVuAI", "MaTacVu", 8)),
+      Map.entry("TC", new PrefixMeta("PhieuThuChiCa", "MaPhieuThuChi", 8)),
+      Map.entry("DV", new PrefixMeta("DonViVanChuyen", "MaDonViVanChuyen", 8))
   );
 
   private final ConcurrentHashMap<String, AtomicLong> counters = new ConcurrentHashMap<>();

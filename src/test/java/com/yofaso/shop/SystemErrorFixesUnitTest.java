@@ -160,7 +160,7 @@ class SystemErrorFixesUnitTest {
 
     AdminAiService ai = new AdminAiService(db, llm, staff, JsonMapper.builder().build());
 
-    // 1. Product description fallback
+    // 1. Product description fallback follows exact 5-section YoFaSo template
     var descRes =
         ai.generateProductDescription(
             new AdminAiController.DescriptionRequest(
@@ -174,7 +174,56 @@ class SystemErrorFixesUnitTest {
                 "NU",
                 "Công sở"));
     assertEquals(false, descRes.get("usedRemote"));
-    assertTrue(String.valueOf(descRes.get("description")).contains("Áo sơ mi lụa trắng"));
+    String fallbackDesc = String.valueOf(descRes.get("description"));
+    assertTrue(fallbackDesc.contains("📌 THÔNG TIN SẢN PHẨM"));
+    assertTrue(fallbackDesc.contains("- Thương hiệu: YoFaSo Shop"));
+    assertTrue(fallbackDesc.contains("- Tên mẫu: Áo sơ mi lụa trắng"));
+    assertTrue(fallbackDesc.contains("- Phom dáng (Fit): Suông vừa"));
+    assertTrue(fallbackDesc.contains("✨ MÔ TẢ THIẾT KẾ & ĐIỂM NỔI BẬT"));
+    assertTrue(fallbackDesc.contains("🧵 CHẤT LIỆU & ĐẶC TÍNH VẢI"));
+    assertTrue(fallbackDesc.contains("- Thành phần: 100% Lụa Satin"));
+    assertTrue(fallbackDesc.contains("💡 GỢI Ý PHỐI ĐỒ (MIX & MATCH)"));
+    assertTrue(fallbackDesc.contains("🧺 HƯỚNG DẪN SỬ DỤNG & BẢO QUẢN"));
+
+    // 1b. Remote LLM structured JSON also assembles into the exact 5-section template
+    OpenRouterClient remoteLlm = mock(OpenRouterClient.class);
+    when(remoteLlm.isConfigured()).thenReturn(true);
+    when(remoteLlm.complete(anyList(), isNull()))
+        .thenReturn(
+            Optional.of(
+                new OpenRouterClient.CompletionResult(
+                    "{\"sheerness\":\"Không xuyên thấu\","
+                        + "\"stretch\":\"Co giãn nhẹ\","
+                        + "\"designOverview\":\"Phom suông gọn gàng với cổ bẻ polo dệt bo và logo thêu ngực tinh tế.\","
+                        + "\"fabricTraits\":\"Chất Pique Air thoáng khí, thấm hút mồ hôi tốt.\","
+                        + "\"mixOffice\":\"Phối quần tây tối màu và giày loafer.\","
+                        + "\"mixCasual\":\"Phối quần jeans hoặc kaki cùng sneakers trắng.\","
+                        + "\"careWash\":\"Giặt máy chế độ nhẹ dưới 30°C.\","
+                        + "\"careStore\":\"Phơi trong bóng râm, không dùng thuốc tẩy mạnh.\"}",
+                    "groq/test-model",
+                    true)));
+    AdminAiService remoteAi = new AdminAiService(db, remoteLlm, staff, JsonMapper.builder().build());
+    var remoteDescRes =
+        remoteAi.generateProductDescription(
+            new AdminAiController.DescriptionRequest(
+                "Áo polo nam trơn thêu logo ngực Pique Air",
+                "100% Cotton cao cấp",
+                "upper_body",
+                "SUONG_VUA",
+                "AO_TIEU_CHUAN",
+                "VAI_TRON",
+                "Trắng, Xanh Navy",
+                "NAM",
+                "Áo tay ngắn"));
+    assertEquals(true, remoteDescRes.get("usedRemote"));
+    String remoteDesc = String.valueOf(remoteDescRes.get("description"));
+    assertTrue(remoteDesc.contains("📌 THÔNG TIN SẢN PHẨM"));
+    assertTrue(remoteDesc.contains("- Tên mẫu: Áo polo nam trơn thêu logo ngực Pique Air"));
+    assertTrue(remoteDesc.contains("Phom suông gọn gàng với cổ bẻ polo dệt bo và logo thêu ngực tinh tế."));
+    assertTrue(remoteDesc.contains("- Thành phần: 100% Cotton cao cấp"));
+    assertTrue(remoteDesc.contains("- Phong cách công sở / thanh lịch: Phối quần tây tối màu và giày loafer."));
+    assertTrue(remoteDesc.contains("- Phong cách dạo phố / trẻ trung: Phối quần jeans hoặc kaki cùng sneakers trắng."));
+    assertTrue(remoteDesc.contains("- Giặt máy chế độ nhẹ dưới 30°C."));
 
     // 2. Review assist spam/negative local detection
     when(db.one(contains("FROM DanhGiaSanPham"), eq("DG00000001")))

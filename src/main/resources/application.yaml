@@ -134,7 +134,7 @@ app:
     email: ${SHOP_SUPPORT_EMAIL:nguyenvukhanh392@gmail.com}
     hours: ${SHOP_SUPPORT_HOURS:08:00 - 22:00 (Thứ 2 - Chủ nhật)}
     showroom-name: ${SHOP_SHOWROOM_NAME:YoFaSo Atelier Đà Nẵng}
-    showroom-address: ${SHOP_SHOWROOM_ADDRESS:48 Cao Thắng, Hải Châu, Đà Nẵng}
+    showroom-address: ${SHOP_SHOWROOM_ADDRESS:162 Lê Duẩn, Hải Châu, Đà Nẵng}
   notifications:
     low-stock-threshold: ${LOW_STOCK_THRESHOLD:5}
     retention-days: ${NOTIFICATION_RETENTION_DAYS:90}

@@ -672,7 +672,9 @@ public class OrderService {
     var rows =
         db.rows(
             "SELECT MaKhuyenMai AS promotionId,MaPhieuGiamGia AS code,TenChuongTrinh AS name,LoaiGiamGia AS type,"
-                + "GiaTriGiam AS value,GiaTriDonHangToiThieu AS minimumTotal,GiamToiDa AS maxDiscount,NgayKetThuc AS expiresAt"
+                + "GiaTriGiam AS value,GiaTriDonHangToiThieu AS minimumTotal,GiamToiDa AS maxDiscount,"
+                + "SoLuongPhatHanh AS quantity,SoLuongDaDung AS usedCount,"
+                + "NgayBatDau AS startsAt,NgayKetThuc AS expiresAt,TrangThai AS status"
                 + " FROM KhuyenMai WHERE TrangThai='DANG_DIEN_RA'"
                 + " AND NgayBatDau<=CURRENT_TIMESTAMP AND NgayKetThuc>=CURRENT_TIMESTAMP"
                 + " AND SoLuongDaDung<SoLuongPhatHanh"
@@ -685,7 +687,10 @@ public class OrderService {
     boolean hasPriorOrder = false;
     boolean hasVtonSession = false;
     Map<String, String> usedOrderByPromo = new HashMap<>();
+    Map<String, String> usedOrderStatusByPromo = new HashMap<>();
     Map<String, String> usedBirthdayThisYear = new HashMap<>();
+    Map<String, String> usedBirthdayStatusThisYear = new HashMap<>();
+    Map<String, Map<String, Object>> walletByPromo = new HashMap<>();
 
     if (customerId != null && !customerId.isBlank()) {
       var uRows = db.rows("SELECT HangThanhVien, NgaySinh FROM NguoiDung WHERE MaNguoiDung=?", customerId);
@@ -717,17 +722,29 @@ public class OrderService {
               > 0;
       for (var ur :
           db.rows(
-              "SELECT MaKhuyenMai, MaDonHang, YEAR(NgayTao) AS yr FROM DonHang"
+              "SELECT MaKhuyenMai, MaDonHang, TrangThaiDonHang, YEAR(NgayTao) AS yr FROM DonHang"
                   + " WHERE MaNguoiDung=? AND MaKhuyenMai IS NOT NULL AND" + VOUCHER_HOLDING_ORDER_CLAUSE
                   + " ORDER BY NgayTao DESC",
               customerId)) {
         String pid = Db.text(ur, "MaKhuyenMai");
         String oid = Db.text(ur, "MaDonHang");
-        usedOrderByPromo.putIfAbsent(pid, oid);
-        int yr = ur.get("yr") instanceof Number n ? n.intValue() : 0;
-        if (yr == java.time.LocalDate.now().getYear()) {
-          usedBirthdayThisYear.putIfAbsent(pid, oid);
+        String ost = Db.text(ur, "TrangThaiDonHang");
+        if (!usedOrderByPromo.containsKey(pid)) {
+          usedOrderByPromo.put(pid, oid);
+          usedOrderStatusByPromo.put(pid, ost);
         }
+        int yr = ur.get("yr") instanceof Number n ? n.intValue() : 0;
+        if (yr == java.time.LocalDate.now().getYear() && !usedBirthdayThisYear.containsKey(pid)) {
+          usedBirthdayThisYear.put(pid, oid);
+          usedBirthdayStatusThisYear.put(pid, ost);
+        }
+      }
+      for (var wr :
+          db.rows(
+              "SELECT MaKhuyenMai, TrangThai, NgayThuThap, MaDonHangDaDung FROM NguoiDung_KhuyenMai"
+                  + " WHERE MaNguoiDung=?",
+              customerId)) {
+        walletByPromo.put(Db.text(wr, "MaKhuyenMai"), wr);
       }
     }
 
@@ -798,7 +815,23 @@ public class OrderService {
         ineligibleReason = "Cần mua thêm " + shortfall + "đ để đạt đơn tối thiểu";
       }
 
+      int qty = r.get("quantity") instanceof Number n ? n.intValue() : 0;
+      int usedCount = r.get("usedCount") instanceof Number n ? n.intValue() : 0;
+      int usedPercent = qty > 0 ? Math.min(100, (int) Math.round(usedCount * 100.0 / qty)) : 0;
+      String usedOrderStatus =
+          "BIRTHDAY15".equals(code) ? usedBirthdayStatusThisYear.get(promoId) : usedOrderStatusByPromo.get(promoId);
+      boolean isOrderProcessing = used && !"HOAN_TAT".equalsIgnoreCase(usedOrderStatus);
+      Map<String, Object> walletRow = walletByPromo.get(promoId);
+      boolean collected = walletRow != null || used;
+      String walletStatus =
+          used ? (isOrderProcessing ? "CHUA_DUNG" : "DA_DUNG") : (collected ? "CHUA_DUNG" : null);
+
       item.remove("promotionId");
+      item.put("usedPercent", usedPercent);
+      item.put("collected", collected);
+      item.put("collectedAt", walletRow != null ? walletRow.get("NgayThuThap") : null);
+      item.put("walletStatus", walletStatus);
+      item.put("isOrderProcessing", isOrderProcessing);
       item.put("audience", audience);
       item.put("requiresCustomer", personal);
       item.put("used", used);
@@ -808,6 +841,32 @@ public class OrderService {
       result.add(item);
     }
     return result;
+  }
+
+  /** Lưu voucher thật vào ví NguoiDung_KhuyenMai của khách hàng. */
+  @Transactional
+  public Map<String, Object> collectPromotion(String userId, String rawCode) {
+    String code = rawCode == null ? "" : rawCode.trim().toUpperCase(Locale.ROOT);
+    Problem.require(!code.isBlank(), 422, "PROMOTION_INVALID", "Mã khuyến mãi không hợp lệ.");
+    var rows =
+        db.rows(
+            "SELECT MaKhuyenMai, MaPhieuGiamGia, SoLuongPhatHanh, SoLuongDaDung FROM KhuyenMai"
+                + " WHERE UPPER(MaPhieuGiamGia)=? AND TrangThai='DANG_DIEN_RA'"
+                + " AND NgayBatDau<=CURRENT_TIMESTAMP AND NgayKetThuc>=CURRENT_TIMESTAMP",
+            code);
+    Problem.require(!rows.isEmpty(), 404, "PROMOTION_NOT_FOUND", "Mã khuyến mãi không tồn tại hoặc đã hết hạn.");
+    var promo = rows.getFirst();
+    int qty = promo.get("SoLuongPhatHanh") instanceof Number n ? n.intValue() : 0;
+    int usedCount = promo.get("SoLuongDaDung") instanceof Number n ? n.intValue() : 0;
+    Problem.require(qty <= 0 || usedCount < qty, 409, "PROMOTION_EXHAUSTED", "Mã khuyến mãi đã hết lượt sử dụng.");
+    String promoId = Db.text(promo, "MaKhuyenMai");
+    String canonicalCode = Db.text(promo, "MaPhieuGiamGia");
+    db.exec(
+        "INSERT IGNORE INTO NguoiDung_KhuyenMai (MaNguoiDung, MaKhuyenMai, NgayThuThap, TrangThai)"
+            + " VALUES (?, ?, CURRENT_TIMESTAMP, 'CHUA_DUNG')",
+        userId,
+        promoId);
+    return Map.of("collected", true, "code", canonicalCode, "promotionId", promoId);
   }
 
   private QuoteInternal computeQuote(

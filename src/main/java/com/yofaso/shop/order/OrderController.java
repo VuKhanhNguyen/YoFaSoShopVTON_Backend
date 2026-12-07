@@ -16,7 +16,7 @@ public class OrderController {
   @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
   public record Item(
       @NotBlank @Size(max = 20) String variantId,
-      @Min(1) @Max(99) int quantity,
+      @Min(1) @Max(9999) int quantity,
       @Size(max = 20) String sessionId) {
     public Item(String variantId, int quantity) {
       this(variantId, quantity, null);
@@ -250,6 +250,12 @@ public class OrderController {
             ? (customerId != null && !customerId.isBlank() ? customerId.trim() : null)
             : (a != null ? a.getName() : null);
     return orders.listPromotions(channel, resolvedCustomer, subtotal);
+  }
+
+  /** Thu thập voucher vào ví NguoiDung_KhuyenMai của khách hàng đang đăng nhập. */
+  @PostMapping("/promotions/{code}/collect")
+  public Map<String, Object> collectPromotion(Authentication a, @PathVariable String code) {
+    return orders.collectPromotion(a.getName(), code);
   }
 
   /** Xem giảm giá Combo VTON -5% + Voucher + phí ship 3 vùng theo giá server, chưa tiêu lượt voucher. */

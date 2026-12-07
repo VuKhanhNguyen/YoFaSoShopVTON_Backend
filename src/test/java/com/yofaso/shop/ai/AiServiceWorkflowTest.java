@@ -28,6 +28,9 @@ class AiServiceWorkflowTest {
     final Map<String, Map<String, Object>> opTable = new LinkedHashMap<>();
     final List<String> executedSql = new ArrayList<>();
     Map<String, Object> sessionOne = new LinkedHashMap<>();
+    Map<String, Object> variantOne = new LinkedHashMap<>();
+    Map<String, Object> cutoutOne = new LinkedHashMap<>();
+    List<Map<String, Object>> refRows = new ArrayList<>();
     Map<String, Map<String, Object>> linkedSessions = new LinkedHashMap<>();
 
     FakeAiDb() {
@@ -37,6 +40,8 @@ class AiServiceWorkflowTest {
     @Override
     public Map<String, Object> one(String sql, Object... args) {
       if (sql.contains("FROM NguoiDung")) return Map.of("MaNguoiDung", args[0]);
+      if (sql.contains("FROM BienTheSanPham") && !variantOne.isEmpty()) return new LinkedHashMap<>(variantOne);
+      if (sql.contains("DuongDanAnhBocNen") && !cutoutOne.isEmpty()) return new LinkedHashMap<>(cutoutOne);
       return new LinkedHashMap<>(sessionOne);
     }
 
@@ -45,9 +50,20 @@ class AiServiceWorkflowTest {
       if (sql.contains("FROM DanhMuc") && args.length > 0 && "DM000004".equals(args[0])) {
         return List.of(Map.of("MaDanhMucCha", "DM000002"));
       }
+      if (sql.contains("FROM HinhAnhSanPham")
+          && !sql.contains("FROM PhienThuDoAo")
+          && sql.contains("LIKE '%--ref%'")) {
+        return new ArrayList<>(refRows);
+      }
       if (sql.contains("FROM TacVuAI WHERE MaTacVu=?")) {
         var r = opTable.get(String.valueOf(args[0]));
         return r == null ? List.of() : List.of(new LinkedHashMap<>(r));
+      }
+      if (sql.contains("WHERE TrangThai IN ('PENDING_SUBMIT'")) {
+        return opTable.values().stream()
+            .filter(r -> "PENDING_SUBMIT".equals(r.get("StateName")))
+            .map(LinkedHashMap::new)
+            .collect(java.util.stream.Collectors.toList());
       }
       if (sql.contains("FROM PhienThuDoAo") && args.length >= 2) {
         var linked = linkedSessions.get(String.valueOf(args[1]));
@@ -58,12 +74,29 @@ class AiServiceWorkflowTest {
 
     @Override
     public long count(String sql, Object... args) {
+      if (sql.contains("FROM PhienThuDoAo WHERE MaPhienThuDo=?")) return 1L;
       return 0L;
     }
 
     @Override
     public int exec(String sql, Object... args) {
       executedSql.add(sql);
+      if (sql.startsWith("INSERT INTO TacVuAI")) {
+        opTable.put(
+            String.valueOf(args[0]),
+            Db.row(
+                "OperationId", args[0],
+                "OwnerId", args[1],
+                "KindName", args[2],
+                "ResourceId", args[3],
+                "Payload", args[4],
+                "StateName", "PENDING_SUBMIT",
+                "JobId", null,
+                "Revision", 1,
+                "Attempts", 0,
+                "Simulated", true,
+                "Retryable", false));
+      }
       if (sql.startsWith("UPDATE TacVuAI SET DuLieuDauVao=?,LanThuLaiAnh=?")) {
         var r = opTable.get(String.valueOf(args[2]));
         if (r != null) {
@@ -75,6 +108,12 @@ class AiServiceWorkflowTest {
           r.put("Retryable", false);
           r.put("ResultJson", null);
           r.put("Attempts", 0);
+        }
+      }
+      if (sql.startsWith("UPDATE TacVuAI SET TrangThai=?")) {
+        var r = opTable.get(String.valueOf(args[6]));
+        if (r != null) {
+          r.put("StateName", args[0]);
         }
       }
       return 1;
@@ -230,5 +269,78 @@ class AiServiceWorkflowTest {
     assertEquals("SP00000001", paired.get("productId"));
     assertEquals("SKU-SM-01", paired.get("sku"));
     assertEquals("S", paired.get("size"));
+  }
+
+  @Test
+  void processDueUploadsColorMatchedReferenceAndDegradesGracefullyWhenMissing(@TempDir Path temp) throws Exception {
+    var mapper = JsonMapper.builder().build();
+    var db = new FakeAiDb();
+    db.variantOne.putAll(
+        Db.row(
+            "MaSanPham", "SP00000010",
+            "TenSanPham", "Áo kiểu ren peplum trắng",
+            "ChatLieu", "Ren cotton",
+            "PhanLoaiVTON", "upper_body",
+            "TieuLoaiTrangPhuc", "short_sleeved_shirt",
+            "ChieuDaiTrangPhuc", "AO_TIEU_CHUAN",
+            "KieuDang", "OM_SAT",
+            "LoaiCapQuan", "KHONG_AP_DUNG",
+            "LoaiHoaTiet", "VAI_TRON",
+            "KichCo", "S",
+            "TenMau", "Trắng kem",
+            "MaMauSac", "#F5F2EB"));
+
+    List<String> uploadedRoles = new ArrayList<>();
+    List<Map<String, Object>> submittedPayloads = new ArrayList<>();
+    var stubAi =
+        new AiClient("http://127.0.0.1:8000", "12345678901234567890123456789012", 2, 2, 2) {
+          @Override
+          Map<String, Object> getVton(String path) {
+            throw new Problem(404, "AI_HTTP_404", "not found");
+          }
+
+          @Override
+          public Map<String, Object> upload(byte[] bytes, String role) {
+            uploadedRoles.add(role);
+            return Map.of("assetId", "ai_" + role + "_" + uploadedRoles.size());
+          }
+
+          @Override
+          @SuppressWarnings("unchecked")
+          Map<String, Object> postVton(String path, Object body) {
+            submittedPayloads.add(new LinkedHashMap<>((Map<String, Object>) body));
+            return Map.of("jobId", "job_vton_" + submittedPayloads.size(), "status", "QUEUED", "simulated", false);
+          }
+        };
+
+    var media = new MediaService(temp.resolve("storage").toString(), db, stubAi, null, "");
+    String personId = media.save("ND00000027", "person", samplePng(), false).get("assetId").toString();
+    String garmentId = media.save("ND00000027", "garment", samplePng(), false).get("assetId").toString();
+    String refId = media.save("ND00000027", "reference", samplePng(), false).get("assetId").toString();
+
+    db.cutoutOne.put("DuongDanAnhBocNen", garmentId);
+    db.refRows.add(Map.of("DuongDanAnhGoc", refId));
+
+    var aiService = new AiService(db, stubAi, media, mapper, new Idempotency(db, mapper), false);
+    aiService.create("ND00000027", "idem-ref-ok", new AiController.TryOn("BT00000010", personId, 42, 20, 1, true));
+    aiService.processDue();
+
+    assertEquals(1, submittedPayloads.size());
+    var sent = submittedPayloads.getFirst();
+    assertFalse(sent.containsKey("referenceKey"));
+    assertTrue(String.valueOf(sent.get("referenceAssetId")).startsWith("ai_reference_"));
+    assertTrue(uploadedRoles.contains("reference"));
+    assertEquals("KHONG_AP_DUNG", sent.get("catalogWaist"));
+
+    // Nếu ảnh --ref bị lỗi/thiếu trên storage, lượt thử đồ chính vẫn gửi đi thành công không crash
+    db.refRows.clear();
+    db.refRows.add(Map.of("DuongDanAnhGoc", "catalog/products/missing/missing--ref01--v01--original.png"));
+    aiService.create("ND00000027", "idem-ref-missing", new AiController.TryOn("BT00000010", personId, 42, 20, 1, true));
+    aiService.processDue();
+
+    assertEquals(2, submittedPayloads.size());
+    var sentFallback = submittedPayloads.get(1);
+    assertFalse(sentFallback.containsKey("referenceKey"));
+    assertFalse(sentFallback.containsKey("referenceAssetId"));
   }
 }

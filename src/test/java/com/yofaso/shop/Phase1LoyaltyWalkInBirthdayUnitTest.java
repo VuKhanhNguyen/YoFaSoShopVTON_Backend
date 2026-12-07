@@ -487,4 +487,55 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
     assertTrue(ex.getMessage().contains("[Thiếu bảng: QuyetToanCOD]"));
     assertFalse(ex.getMessage().contains("[Thừa bảng:"));
   }
+
+  @Test
+  void listPromotionsUsesRealDbUsagePercentAndWalletCollection() {
+    Db db = mock(Db.class);
+    when(db.rows(contains("FROM KhuyenMai WHERE TrangThai='DANG_DIEN_RA'")))
+        .thenReturn(List.of(
+            Db.row(
+                "promotionId", "KM000001", "code", "YOFASO10", "name", "Ưu đãi 10%",
+                "type", "PHAN_TRAM", "value", BigDecimal.TEN, "minimumTotal", BigDecimal.valueOf(300_000),
+                "maxDiscount", BigDecimal.valueOf(100_000), "quantity", 500, "usedCount", 0,
+                "startsAt", "2026-01-01 00:00:00", "expiresAt", "2027-12-31 23:59:59", "status", "DANG_DIEN_RA"),
+            Db.row(
+                "promotionId", "KM000008", "code", "FREESHIP", "name", "Freeship",
+                "type", "MIEN_PHI_VAN_CHUYEN", "value", BigDecimal.valueOf(30_000), "minimumTotal", BigDecimal.valueOf(500_000),
+                "maxDiscount", BigDecimal.valueOf(30_000), "quantity", 1000, "usedCount", 200,
+                "startsAt", "2026-01-01 00:00:00", "expiresAt", "2027-12-31 23:59:59", "status", "DANG_DIEN_RA")));
+    when(db.rows(contains("SELECT HangThanhVien, NgaySinh FROM NguoiDung"), eq("ND00000011")))
+        .thenReturn(List.of(Db.row("HangThanhVien", "DONG", "NgaySinh", null)));
+    when(db.count(contains("vt.TenVaiTro='ROLE_CUSTOMER'"), eq("ND00000011"))).thenReturn(1L);
+    when(db.count(contains("FROM DonHang WHERE MaNguoiDung=?"), eq("ND00000011"))).thenReturn(0L);
+    when(db.count(contains("FROM PhienThuDoAo"), eq("ND00000011"))).thenReturn(0L);
+    when(db.rows(contains("SELECT MaKhuyenMai, MaDonHang, TrangThaiDonHang"), eq("ND00000011")))
+        .thenReturn(List.of());
+    when(db.rows(contains("FROM NguoiDung_KhuyenMai"), eq("ND00000011")))
+        .thenReturn(List.of(Db.row("MaKhuyenMai", "KM000008", "TrangThai", "CHUA_DUNG", "NgayThuThap", "2026-12-07 04:41:37")));
+
+    OrderService orders = new OrderService(db, mock(InventoryService.class), mock(Idempotency.class));
+    var promos = orders.listPromotions("ONLINE", "ND00000011", null);
+    assertEquals(2, promos.size());
+
+    var yofaso10 = promos.stream().filter(p -> "YOFASO10".equals(p.get("code"))).findFirst().orElseThrow();
+    assertEquals(0, yofaso10.get("usedPercent"));
+    assertEquals(false, yofaso10.get("used"));
+    assertEquals(false, yofaso10.get("collected"));
+    assertEquals(true, yofaso10.get("eligible"));
+    assertNull(yofaso10.get("usedOrderId"));
+
+    var freeship = promos.stream().filter(p -> "FREESHIP".equals(p.get("code"))).findFirst().orElseThrow();
+    assertEquals(20, freeship.get("usedPercent"));
+    assertEquals(false, freeship.get("used"));
+    assertEquals(true, freeship.get("collected"));
+    assertEquals("CHUA_DUNG", freeship.get("walletStatus"));
+
+    // Test POST /promotions/{code}/collect writes to NguoiDung_KhuyenMai
+    when(db.rows(contains("WHERE UPPER(MaPhieuGiamGia)=?"), eq("YOFASO10")))
+        .thenReturn(List.of(Db.row("MaKhuyenMai", "KM000001", "MaPhieuGiamGia", "YOFASO10", "SoLuongPhatHanh", 500, "SoLuongDaDung", 0)));
+    var collected = orders.collectPromotion("ND00000011", "yofaso10");
+    assertEquals(true, collected.get("collected"));
+    assertEquals("YOFASO10", collected.get("code"));
+    verify(db).exec(contains("INSERT IGNORE INTO NguoiDung_KhuyenMai"), eq("ND00000011"), eq("KM000001"));
+  }
 }

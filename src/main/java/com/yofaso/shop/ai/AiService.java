@@ -109,6 +109,14 @@ public class AiService {
                 + " WHERE b.MaBienThe=? AND h.MaMauSac=b.MaMauSac"
                 + " AND h.DuongDanAnhBocNen IS NOT NULL ORDER BY h.LaAnhDaiDien DESC,h.ThuTuHienThi,h.MaHinhAnh LIMIT 1",
             b.variantId());
+    var refImages =
+        db.rows(
+            "SELECT h.DuongDanAnhGoc FROM HinhAnhSanPham h JOIN BienTheSanPham b ON b.MaSanPham=h.MaSanPham"
+                + " WHERE b.MaBienThe=? AND h.MaMauSac=b.MaMauSac"
+                + " AND h.DuongDanAnhGoc LIKE '%--ref%' ORDER BY h.LaAnhDaiDien DESC,h.ThuTuHienThi,h.MaHinhAnh LIMIT 1",
+            b.variantId());
+    String referenceKey =
+        refImages.isEmpty() ? "" : Db.text(refImages.getFirst(), "DuongDanAnhGoc");
     Problem.require(
         db.count(
                 "SELECT COUNT(*) FROM TacVuAI WHERE MaNguoiDung=?"
@@ -142,6 +150,7 @@ public class AiService {
     payload.put("variantId", b.variantId());
     payload.put("personAssetId", personId);
     payload.put("garmentAssetId", image.get("DuongDanAnhBocNen"));
+    if (!referenceKey.isBlank()) payload.put("referenceKey", referenceKey);
     payload.put("productName", v.get("TenSanPham"));
     payload.put("material", v.get("ChatLieu"));
     payload.put("vtonCategory", v.get("PhanLoaiVTON"));
@@ -494,10 +503,18 @@ public class AiService {
         } catch (Problem e) {
           if (e.status != 404) throw e;
           payload.put("personAssetId", media.remote(payload.get("personAssetId").toString()));
-          payload.put("garmentAssetId", remoteGarment(payload.get("garmentAssetId").toString()));
-          // Cloud VTON (FASHN v1.6) chỉ cần ảnh người + ảnh cutout sản phẩm, không cần upload ảnh --ref.
-          payload.remove("referenceKey");
+          payload.put("garmentAssetId", remoteCatalogAsset(payload.get("garmentAssetId").toString(), "garment"));
+          // Gửi kèm ảnh người mẫu tham chiếu (--ref khớp màu) để Genlook nắm phom dáng & điểm dừng gấu áo;
+          // lỗi thiếu file ref không được làm hỏng lượt thử đồ chính.
+          Object refKey = payload.remove("referenceKey");
           payload.remove("referenceKeys");
+          if (refKey != null && !refKey.toString().isBlank()) {
+            try {
+              payload.put("referenceAssetId", remoteCatalogAsset(refKey.toString(), "reference"));
+            } catch (Exception ignored) {
+              payload.remove("referenceAssetId");
+            }
+          }
           remote = ai.postVton("/internal/v1/try-on/jobs", payload);
         }
       } else {
@@ -779,12 +796,12 @@ public class AiService {
             PROGRESS_TTL);
   }
 
-  /** Ảnh cutout cũng có thể dùng làm input garment nhưng role gửi AI luôn đúng; tự upload lại nếu cache 404. */
-  private String remoteGarment(String asset) {
+  /** Upload ảnh catalog (cutout garment hoặc --ref reference) sang AI với đúng role; tự upload lại nếu cache 404. */
+  private String remoteCatalogAsset(String asset, String role) {
     var row = media.findMediaById(asset);
     if (row != null) {
       String cached = Db.text(row, "AiAssetId");
-      if (!cached.isEmpty() && "garment".equals(row.get("RoleName"))) {
+      if (!cached.isEmpty() && role.equals(row.get("RoleName"))) {
         try {
           ai.getVton("/internal/v1/assets/" + AiClient.id(cached));
           return cached;
@@ -794,8 +811,8 @@ public class AiService {
       }
     }
     String remote =
-        AiClient.id(ai.upload(media.garmentInput(asset), "garment").get("assetId").toString());
-    if (row != null && "garment".equals(row.get("RoleName"))) {
+        AiClient.id(ai.upload(media.garmentInput(asset), role).get("assetId").toString());
+    if (row != null && role.equals(row.get("RoleName"))) {
       media.updateAiAssetId(asset, remote);
     }
     return remote;

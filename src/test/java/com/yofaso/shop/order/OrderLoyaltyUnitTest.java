@@ -1,7 +1,11 @@
 package com.yofaso.shop.order;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
 
@@ -29,5 +33,15 @@ class OrderLoyaltyUnitTest {
     // Không bao giờ hạ hạng đặc cách sẵn có (ví dụ tài khoản VIP/Admin có điểm thấp nhưng đã ở KIM_CUONG)
     assertEquals("KIM_CUONG", OrderService.tierForPoints(0, "KIM_CUONG"));
     assertEquals("VANG", OrderService.tierForPoints(120, "VANG"));
+  }
+
+  @Test
+  void cartItemQuantityAllowsHundredsUpTo9999AndRejectsOutOfRange() {
+    Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
+    assertTrue(validator.validate(new OrderController.Item("BT00000001", 1)).isEmpty());
+    assertTrue(validator.validate(new OrderController.Item("BT00000001", 250)).isEmpty());
+    assertTrue(validator.validate(new OrderController.Item("BT00000001", 9999)).isEmpty());
+    assertFalse(validator.validate(new OrderController.Item("BT00000001", 0)).isEmpty());
+    assertFalse(validator.validate(new OrderController.Item("BT00000001", 10000)).isEmpty());
   }
 }

@@ -50,53 +50,223 @@ public class AdminAiService {
     String gender = safe(req.gender(), "UNISEX");
     String styleHint = safe(req.styleHint(), "");
 
+    String fitLabel = VietnameseLabels.label(fit);
+    String lengthLabel = VietnameseLabels.label(length);
+    String patternLabel = VietnameseLabels.label(pattern);
+    String genderLabel = VietnameseLabels.label(gender);
+
+    String defaultSheerness = inferSheerness(material);
+    String defaultStretch = inferStretch(material);
+    String defaultDesign = buildFallbackDesignOverview(name, category, fitLabel, lengthLabel, patternLabel, colors);
+    String defaultFabricTraits = "Bề mặt mịn màng, thoáng khí, giữ nếp tốt suốt ngày dài.";
+    String defaultMixOffice = buildFallbackMixOffice(category, gender);
+    String defaultMixCasual = buildFallbackMixCasual(category, gender);
+    String defaultCareWash = "Giặt tay hoặc giặt máy chế độ nhẹ với nước mát (dưới 30°C).";
+    String defaultCareStore = "Không dùng chất tẩy mạnh; phơi nơi thoáng mát, tránh nắng gắt.";
+
     String systemPrompt =
         "Bạn là biên tập viên thời trang chuyên nghiệp của thương hiệu YoFaSo Shop (Việt Nam). "
-            + "Hãy viết mô tả sản phẩm sang trọng, súc tích, chuẩn tiếng Việt, dựa đúng thông số đã cung cấp, KHÔNG bịa chất liệu hay thông số không có. "
-            + "Trả về ĐÚNG một đối tượng JSON duy nhất với schema: "
-            + "{\"description\": \"đoạn mô tả 2-4 câu tự nhiên (tối đa 450 ký tự)\", \"highlights\": [\"3 đến 4 gạch đầu dòng ngắn gọn\"]}";
+            + "Dựa ĐÚNG thông số sản phẩm được cung cấp (KHÔNG bịa chất liệu hay thông số không có, "
+            + "KHÔNG viết mã enum chữ hoa có gạch dưới, KHÔNG dùng ký tự markdown như ** hay #, KHÔNG để nguyên ngoặc vuông hướng dẫn), "
+            + "hãy viết nội dung tiếng Việt tinh tế để điền vào khung mô tả 5 phần chuẩn của YoFaSo Shop. "
+            + "Trả về ĐÚNG một đối tượng JSON duy nhất theo schema: "
+            + "{\"sheerness\": \"Độ xuyên thấu ngắn gọn (VD: Không xuyên thấu)\", "
+            + "\"stretch\": \"Độ co giãn ngắn gọn (VD: Co giãn nhẹ / Không co giãn / Co giãn tốt)\", "
+            + "\"designOverview\": \"1 đoạn văn 2-4 câu mô tả phom dáng, đường cắt, chi tiết cổ/tay áo, họa tiết và điểm nhấn nổi bật (tối đa 450 ký tự)\", "
+            + "\"fabricTraits\": \"1-2 câu ngắn mô tả đặc tính và cảm giác mặc của chất liệu vải\", "
+            + "\"mixOffice\": \"1 câu gợi ý phối đồ phong cách công sở / thanh lịch phù hợp giới tính và loại trang phục\", "
+            + "\"mixCasual\": \"1 câu gợi ý phối đồ phong cách dạo phố / trẻ trung phù hợp giới tính và loại trang phục\", "
+            + "\"careWash\": \"1 câu ngắn hướng dẫn giặt phù hợp chất liệu (VD: Giặt tay hoặc giặt máy chế độ nhẹ với nước mát dưới 30°C.)\", "
+            + "\"careStore\": \"1 câu ngắn hướng dẫn bảo quản/phơi/ủi phù hợp chất liệu (VD: Không dùng chất tẩy mạnh; phơi nơi thoáng mát, tránh nắng gắt.)\"}";
     String userPrompt =
         String.format(
-            "Tên sản phẩm: %s\nChất liệu: %s\nPhân loại VTON: %s\nKiểu dáng: %s\nChiều dài: %s\nHọa tiết: %s\nBảng màu: %s\nGiới tính: %s\nGhi chú thêm: %s",
+            "Tên sản phẩm: %s\nChất liệu: %s\nPhân loại VTON: %s\nPhom dáng: %s\nChiều dài: %s\nHọa tiết: %s\nBảng màu: %s\nGiới tính: %s\nGhi chú thêm: %s",
             name,
             material,
             VietnameseLabels.label(category),
-            VietnameseLabels.label(fit),
-            VietnameseLabels.label(length),
-            VietnameseLabels.label(pattern),
+            fitLabel,
+            lengthLabel,
+            patternLabel,
             colors,
-            VietnameseLabels.label(gender),
+            genderLabel,
             styleHint);
 
     var completion = callLlm(systemPrompt, userPrompt);
     if (completion.isPresent()) {
       var parsed = parseJsonObject(completion.get().content());
-      if (parsed != null && parsed.has("description") && !parsed.get("description").asText("").isBlank()) {
-        List<String> highlights = readStringList(parsed.get("highlights"), 4);
-        return Map.of(
-            "description", parsed.get("description").asText().trim(),
-            "highlights", highlights.isEmpty() ? defaultHighlights(material, fit, pattern) : highlights,
-            "modelUsed", completion.get().modelUsed(),
-            "usedRemote", true);
+      if (parsed != null) {
+        String rawDesc = cleanTemplateField(parsed.path("description").asText(""));
+        String designOverview = cleanTemplateField(parsed.path("designOverview").asText(""));
+        boolean hasStructured =
+            !designOverview.isBlank()
+                || !cleanTemplateField(parsed.path("fabricTraits").asText("")).isBlank()
+                || !cleanTemplateField(parsed.path("mixOffice").asText("")).isBlank();
+
+        if (hasStructured || !rawDesc.isBlank()) {
+          String formatted;
+          if (!hasStructured
+              && rawDesc.contains("📌 THÔNG TIN SẢN PHẨM")
+              && rawDesc.contains("✨ MÔ TẢ THIẾT KẾ & ĐIỂM NỔI BẬT")) {
+            formatted = rawDesc;
+          } else {
+            formatted =
+                formatStructuredDescription(
+                    name,
+                    fitLabel,
+                    safeField(parsed.path("sheerness").asText(""), defaultSheerness),
+                    safeField(parsed.path("stretch").asText(""), defaultStretch),
+                    !designOverview.isBlank() ? designOverview : (!rawDesc.isBlank() ? rawDesc : defaultDesign),
+                    material,
+                    safeField(parsed.path("fabricTraits").asText(""), defaultFabricTraits),
+                    safeField(parsed.path("mixOffice").asText(""), defaultMixOffice),
+                    safeField(parsed.path("mixCasual").asText(""), defaultMixCasual),
+                    safeField(parsed.path("careWash").asText(""), defaultCareWash),
+                    safeField(parsed.path("careStore").asText(""), defaultCareStore));
+          }
+          List<String> highlights = readStringList(parsed.get("highlights"), 4);
+          return Map.of(
+              "description", formatted,
+              "highlights", highlights.isEmpty() ? defaultHighlights(material, fit, pattern) : highlights,
+              "modelUsed", completion.get().modelUsed(),
+              "usedRemote", true);
+        }
       }
     }
 
-    String catVn = switch (category) {
-      case "lower_body" -> "thiết kế phần dưới tôn dáng";
-      case "dress" -> "thiết kế đầm liền thanh lịch";
-      default -> "thiết kế áo thời trang hiện đại";
-    };
-    String colorClause = colors.isBlank() ? "" : " Bảng màu tinh tế (" + colors + ") giúp dễ dàng phối cùng nhiều trang phục sẵn có.";
     String desc =
-        String.format(
-            "%s là %s từ YoFaSo, sử dụng chất liệu %s mang lại cảm giác thoải mái khi mặc cả ngày. "
-                + "Phom dáng chuẩn may đo, tương thích tối ưu với phòng thử đồ ảo AI VTON giúp bạn xem trước độ vừa vặn chuẩn xác.%s",
-            name, catVn, material, colorClause);
+        formatStructuredDescription(
+            name,
+            fitLabel,
+            defaultSheerness,
+            defaultStretch,
+            defaultDesign,
+            material,
+            defaultFabricTraits,
+            defaultMixOffice,
+            defaultMixCasual,
+            defaultCareWash,
+            defaultCareStore);
     return Map.of(
         "description", desc,
         "highlights", defaultHighlights(material, fit, pattern),
         "modelUsed", "local-editorial-fallback",
         "usedRemote", false);
+  }
+
+  private static String formatStructuredDescription(
+      String name,
+      String fitLabel,
+      String sheerness,
+      String stretch,
+      String designOverview,
+      String material,
+      String fabricTraits,
+      String mixOffice,
+      String mixCasual,
+      String careWash,
+      String careStore) {
+    return String.join(
+        "\n",
+        "📌 THÔNG TIN SẢN PHẨM",
+        "- Thương hiệu: YoFaSo Shop",
+        "- Tên mẫu: " + name,
+        "- Phom dáng (Fit): " + fitLabel,
+        "- Độ xuyên thấu: " + sheerness,
+        "- Độ co giãn: " + stretch,
+        "",
+        "✨ MÔ TẢ THIẾT KẾ & ĐIỂM NỔI BẬT",
+        designOverview,
+        "",
+        "🧵 CHẤT LIỆU & ĐẶC TÍNH VẢI",
+        "- Thành phần: " + material,
+        "- Đặc tính: " + fabricTraits,
+        "",
+        "💡 GỢI Ý PHỐI ĐỒ (MIX & MATCH)",
+        "- Phong cách công sở / thanh lịch: " + mixOffice,
+        "- Phong cách dạo phố / trẻ trung: " + mixCasual,
+        "",
+        "🧺 HƯỚNG DẪN SỬ DỤNG & BẢO QUẢN",
+        "- " + careWash,
+        "- " + careStore);
+  }
+
+  private static String inferSheerness(String material) {
+    String lower = material.toLowerCase(Locale.ROOT);
+    if (lower.contains("voan") || lower.contains("lưới") || lower.contains("ren") || lower.contains("organza")) {
+      return "Hơi xuyên thấu nhẹ";
+    }
+    return "Không xuyên thấu";
+  }
+
+  private static String inferStretch(String material) {
+    String lower = material.toLowerCase(Locale.ROOT);
+    if (lower.contains("spandex") || lower.contains("elastane") || lower.contains("thun") || lower.contains("rib")) {
+      return "Co giãn tốt";
+    }
+    if (lower.contains("linen") || lower.contains("lụa") || lower.contains("satin") || lower.contains("tweed") || lower.contains("kaki")) {
+      return "Không co giãn";
+    }
+    return "Co giãn nhẹ";
+  }
+
+  private static String buildFallbackDesignOverview(
+      String name, String category, String fitLabel, String lengthLabel, String patternLabel, String colors) {
+    String catVn = switch (category) {
+      case "lower_body" -> "thiết kế phần dưới tôn dáng";
+      case "dress" -> "thiết kế đầm liền thanh lịch";
+      default -> "thiết kế áo thời trang hiện đại";
+    };
+    String colorClause = colors.isBlank()
+        ? ""
+        : " Bảng màu tinh tế (" + colors + ") giúp dễ dàng kết hợp cùng nhiều trang phục sẵn có.";
+    return String.format(
+        "%s là %s mang dấu ấn tinh giản từ YoFaSo Shop với phom dáng %s, kiểu %s và bề mặt %s. "
+            + "Đường cắt may gọn gàng, cân đối giúp tôn vóc dáng tự nhiên và giữ sự thoải mái trong suốt ngày dài.%s",
+        name,
+        catVn,
+        fitLabel.toLowerCase(Locale.ROOT),
+        lengthLabel.toLowerCase(Locale.ROOT),
+        patternLabel.toLowerCase(Locale.ROOT),
+        colorClause);
+  }
+
+  private static String buildFallbackMixOffice(String category, String gender) {
+    boolean isMale = "NAM".equalsIgnoreCase(gender);
+    return switch (category) {
+      case "lower_body" -> isMale
+          ? "Phối cùng áo sơ mi trơn hoặc áo polo gọn phom, thắt lưng da và giày tây thanh lịch."
+          : "Phối cùng áo sơ mi lụa hoặc áo kiểu tối giản, khoác ngoài blazer và giày cao gót mũi nhọn.";
+      case "dress" -> "Khoác ngoài blazer phom đứng, kết hợp túi xách cấu trúc và giày cao gót cho diện mạo chỉn chu.";
+      default -> isMale
+          ? "Phối cùng quần tây ống đứng, thắt lưng da và giày loafer hoặc oxford tạo phong thái lịch lãm."
+          : "Phối cùng quần tây cạp cao, chân váy bút chì hoặc khoác ngoài blazer cho vẻ ngoài thanh lịch.";
+    };
+  }
+
+  private static String buildFallbackMixCasual(String category, String gender) {
+    boolean isMale = "NAM".equalsIgnoreCase(gender);
+    return switch (category) {
+      case "lower_body" -> isMale
+          ? "Kết hợp cùng áo thun basic, áo khoác nhẹ và giày sneakers cho phong cách năng động hằng ngày."
+          : "Kết hợp cùng áo thun ôm hoặc croptop tối giản và sneakers trắng tạo tổng thể trẻ trung.";
+      case "dress" -> "Phối cùng áo cardigan mỏng, túi đeo vai nhỏ gọn và giày búp bê hoặc sneakers khi dạo phố.";
+      default -> isMale
+          ? "Kết hợp cùng quần jeans, quần kaki hoặc quần short và giày sneakers trắng cho phong cách trẻ trung."
+          : "Kết hợp cùng quần jeans, chân váy chữ A và sneakers tạo phong cách năng động, hiện đại.";
+    };
+  }
+
+  private static String cleanTemplateField(String raw) {
+    if (raw == null) return "";
+    String cleaned = raw.trim()
+        .replace("**", "")
+        .replaceAll("^[-•*]\\s+", "");
+    return cleaned.trim();
+  }
+
+  private static String safeField(String raw, String fallback) {
+    String cleaned = cleanTemplateField(raw);
+    return cleaned.isBlank() ? fallback : cleaned;
   }
 
   public Map<String, Object> assistReview(String reviewId) {

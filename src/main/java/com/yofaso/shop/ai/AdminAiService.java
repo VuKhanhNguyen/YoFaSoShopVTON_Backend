@@ -65,7 +65,7 @@ public class AdminAiService {
     String defaultCareStore = "Không dùng chất tẩy mạnh; phơi nơi thoáng mát, tránh nắng gắt.";
 
     String systemPrompt =
-        "Bạn là biên tập viên thời trang chuyên nghiệp của thương hiệu YoFaSo Shop (Việt Nam). "
+        "Bạn là YoFi — biên tập viên thời trang chuyên nghiệp của thương hiệu YoFaSo Shop (Việt Nam). "
             + "Dựa ĐÚNG thông số sản phẩm được cung cấp (KHÔNG bịa chất liệu hay thông số không có, "
             + "KHÔNG viết mã enum chữ hoa có gạch dưới, KHÔNG dùng ký tự markdown như ** hay #, KHÔNG để nguyên ngoặc vuông hướng dẫn), "
             + "hãy viết nội dung tiếng Việt tinh tế để điền vào khung mô tả 5 phần chuẩn của YoFaSo Shop. "
@@ -287,7 +287,7 @@ public class AdminAiService {
     List<String> localFlags = detectLocalReviewFlags(comment);
 
     String systemPrompt =
-        "Bạn là trợ lý CSKH của YoFaSo Shop. Hãy đánh giá sắc thái bình luận, phát hiện dấu hiệu spam/ngôn từ tiêu cực/khiếu nại chất lượng, "
+        "Bạn là YoFi — trợ lý CSKH của YoFaSo Shop. Hãy đánh giá sắc thái bình luận, phát hiện dấu hiệu spam/ngôn từ tiêu cực/khiếu nại chất lượng, "
             + "và đề xuất 3 câu phản hồi ngắn gọn, lịch sự bằng tiếng Việt để chủ shop chọn duyệt (không tự động gửi). "
             + "Trả về ĐÚNG JSON: {\"sentiment\": \"TICH_CUC|TRUNG_LAP|TIEU_CUC\", \"flags\": [\"...\"], \"needsAttention\": true/false, \"suggestedReplies\": [\"câu 1\", \"câu 2\", \"câu 3\"]}";
     String userPrompt =
@@ -380,7 +380,7 @@ public class AdminAiService {
         : "Phiên VTON gần nhất #" + recentVton.getFirst().get("sessionId") + " thử " + recentVton.getFirst().get("productName") + " (điểm " + recentVton.getFirst().get("score") + ")";
 
     String systemPrompt =
-        "Bạn là trợ lý gợi ý trả lời nhanh cho Chủ shop YoFaSo trong khung Live Chat CSKH. "
+        "Bạn là YoFi — trợ lý gợi ý trả lời nhanh cho Chủ shop YoFaSo trong khung Live Chat CSKH. "
             + "Dựa vào lịch sử hội thoại và ngữ cảnh đơn hàng/VTON, hãy tóm tắt ý định khách hàng (1 câu ngắn) và đề xuất 3 câu trả lời tiếng Việt lịch sự, thực tế (mỗi câu <= 180 ký tự, không viết mã enum chữ hoa có gạch dưới) để Chủ shop bấm chèn vào ô nhập. "
             + "Trả về ĐÚNG JSON: {\"intentSummary\": \"...\", \"suggestedReplies\": [\"...\", \"...\", \"...\"]}";
     String userPrompt =
@@ -490,7 +490,7 @@ public class AdminAiService {
         : "0";
 
     String systemPrompt =
-        "Bạn là giám đốc vận hành bán lẻ AI cho YoFaSo Shop. "
+        "Bạn là YoFi — trợ lý vận hành bán lẻ AI cho YoFaSo Shop. "
             + "Dựa CHÍNH XÁC vào số liệu thật được cung cấp (không bịa thêm con số), hãy tóm tắt tình hình kinh doanh và đưa ra hành động ưu tiên bằng tiếng Việt. "
             + "QUY TẮC MÃ HÀNG BẮT BUỘC: Chỉ được phép gọi tên mặt hàng bằng mã SKU chuẩn định dạng 'YFS-...' đúng như danh sách cung cấp. "
             + "TUYỆT ĐỐI CẤM hiển thị mã biến thể nội bộ dạng 'BT00000...' (ví dụ BT00000681) hoặc mã cũ dạng 'SKU-...'. "

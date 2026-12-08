@@ -70,7 +70,7 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
         { "KHUYEN_MAI", "Khuyến mãi" }, { "THU_DO_VTON", "Thử đồ ảo" },
         { "YEU_CAU_DEM_LAI", "Yêu cầu đếm lại" }, { "CHUA_DUNG", "Chưa dùng" }, { "DA_DUNG", "Đã dùng" },
         { "TICH_CUC", "Tích cực" }, { "TRUNG_LAP", "Trung lập" }, { "TIEU_CUC", "Tiêu cực" },
-        { "TRO_LY_AI", "Trợ lý AI" }, { "CHU_SHOP", "Chủ shop" }, { "KHACH_HANG", "Khách hàng" },
+        { "TRO_LY_AI", "Trợ lý YoFi" }, { "CHU_SHOP", "Chủ shop" }, { "KHACH_HANG", "Khách hàng" },
         { "XS", "Cỡ XS" }, { "S", "Cỡ S" }, { "M", "Cỡ M" }, { "L", "Cỡ L" }, { "XL", "Cỡ XL" }, { "XXL", "Cỡ XXL" },
         { "FREESIZE", "Freesize" },
         { "QUEUED", "Đang chờ" }, { "VALIDATING", "Đang kiểm tra tư thế" }, { "PREPROCESSING", "Đang chuẩn hóa ảnh" },

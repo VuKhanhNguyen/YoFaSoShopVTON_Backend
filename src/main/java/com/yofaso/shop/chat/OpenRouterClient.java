@@ -311,21 +311,29 @@ public class OpenRouterClient {
    *   neu tat ca model Vision deu ban/chua co key se fallback muot ve tuyen text-only.
    */
   public Optional<CompletionResult> complete(List<Map<String, Object>> messages, String imageDataUrl) {
+    return complete(messages, imageDataUrl, null);
+  }
+
+  public Optional<CompletionResult> complete(
+      List<Map<String, Object>> messages, String imageDataUrl, Double temperatureOverride) {
     if (!isConfigured()) {
       return Optional.empty();
     }
+    double effectiveTemp = temperatureOverride == null
+        ? this.temperature
+        : Math.max(0.0, Math.min(1.0, temperatureOverride));
     long nowMs = System.currentTimeMillis();
     boolean hasImage = imageDataUrl != null && !imageDataUrl.isBlank();
 
     if (hasImage) {
-      Optional<CompletionResult> vision = tryProviders(visionProviders, messages, imageDataUrl, nowMs, false, true);
+      Optional<CompletionResult> vision = tryProviders(visionProviders, messages, imageDataUrl, nowMs, false, true, effectiveTemp);
       if (vision.isPresent()) {
         return vision;
       }
       log.info("No vision model available for image request -> falling back smoothly to text-only route.");
     }
 
-    Optional<CompletionResult> primary = tryProviders(providers, messages, null, nowMs, false, false);
+    Optional<CompletionResult> primary = tryProviders(providers, messages, null, nowMs, false, false, effectiveTemp);
     if (primary.isPresent()) {
       return primary;
     }
@@ -337,10 +345,10 @@ public class OpenRouterClient {
     if (anySkippedBySoftCooldown) {
       log.warn("All LLM providers/models in soft cooldown -> attempting final fallback pass before local reply.");
       if (hasImage) {
-        Optional<CompletionResult> emergencyVision = tryProviders(visionProviders, messages, imageDataUrl, nowMs, true, true);
+        Optional<CompletionResult> emergencyVision = tryProviders(visionProviders, messages, imageDataUrl, nowMs, true, true, effectiveTemp);
         if (emergencyVision.isPresent()) return emergencyVision;
       }
-      Optional<CompletionResult> emergency = tryProviders(providers, messages, null, nowMs, true, false);
+      Optional<CompletionResult> emergency = tryProviders(providers, messages, null, nowMs, true, false, effectiveTemp);
       if (emergency.isPresent()) {
         return emergency;
       }
@@ -356,7 +364,8 @@ public class OpenRouterClient {
       String imageDataUrl,
       long nowMs,
       boolean ignoreSoftQuota,
-      boolean visionOnly) {
+      boolean visionOnly,
+      double effectiveTemp) {
     boolean hasImage = imageDataUrl != null && !imageDataUrl.isBlank();
     List<Map<String, Object>> openAiWithImage = hasImage ? attachImageToLastUserMessage(messages, imageDataUrl) : messages;
 
@@ -390,17 +399,17 @@ public class OpenRouterClient {
 
         Optional<String> reply;
         if (provider.nativeGemini()) {
-          reply = callGeminiNative(provider, model, messages, hasImage ? imageDataUrl : null);
+          reply = callGeminiNative(provider, model, messages, hasImage ? imageDataUrl : null, effectiveTemp);
           if (reply.isEmpty() && hasImage && !visionOnly) {
-            reply = callGeminiNative(provider, model, messages, null);
+            reply = callGeminiNative(provider, model, messages, null, effectiveTemp);
           }
         } else {
           List<Map<String, Object>> payload = (hasImage && isVisionCapable(provider.name(), model))
               ? openAiWithImage
               : messages;
-          reply = callOpenAiCompatible(provider, model, payload);
+          reply = callOpenAiCompatible(provider, model, payload, effectiveTemp);
           if (reply.isEmpty() && hasImage && !visionOnly && payload == openAiWithImage) {
-            reply = callOpenAiCompatible(provider, model, messages);
+            reply = callOpenAiCompatible(provider, model, messages, effectiveTemp);
           }
         }
 
@@ -430,12 +439,12 @@ public class OpenRouterClient {
 
   @SuppressWarnings("unchecked")
   private Optional<String> callOpenAiCompatible(
-      ProviderConfig provider, String model, List<Map<String, Object>> messages) {
+      ProviderConfig provider, String model, List<Map<String, Object>> messages, double effectiveTemp) {
     try {
       var body = new LinkedHashMap<String, Object>();
       body.put("model", model);
       body.put("messages", messages);
-      body.put("temperature", temperature);
+      body.put("temperature", effectiveTemp);
       body.put("max_tokens", maxTokens);
 
       var builder = HttpRequest.newBuilder(URI.create(provider.baseUrl()))
@@ -511,7 +520,8 @@ public class OpenRouterClient {
       ProviderConfig provider,
       String model,
       List<Map<String, Object>> messages,
-      String imageDataUrl) {
+      String imageDataUrl,
+      double effectiveTemp) {
     try {
       String encodedModel = URLEncoder.encode(model, StandardCharsets.UTF_8);
       String base = provider.baseUrl().endsWith("/")
@@ -519,7 +529,7 @@ public class OpenRouterClient {
           : provider.baseUrl();
       String endpoint = base + "/" + encodedModel + ":generateContent";
 
-      Map<String, Object> body = buildGeminiPayload(model, messages, imageDataUrl);
+      Map<String, Object> body = buildGeminiPayload(model, messages, imageDataUrl, effectiveTemp);
       var req = HttpRequest.newBuilder(URI.create(endpoint))
           .timeout(timeout)
           .header("x-goog-api-key", provider.apiKey())
@@ -580,6 +590,11 @@ public class OpenRouterClient {
 
   Map<String, Object> buildGeminiPayload(
       String model, List<Map<String, Object>> messages, String imageDataUrl) {
+    return buildGeminiPayload(model, messages, imageDataUrl, this.temperature);
+  }
+
+  Map<String, Object> buildGeminiPayload(
+      String model, List<Map<String, Object>> messages, String imageDataUrl, double effectiveTemp) {
     boolean isGemma = model.toLowerCase(Locale.ROOT).startsWith("gemma-");
     var systemParts = new StringBuilder();
     var contents = new ArrayList<Map<String, Object>>();
@@ -651,7 +666,7 @@ public class OpenRouterClient {
 
     body.put("contents", contents);
     var genConfig = new LinkedHashMap<String, Object>();
-    genConfig.put("temperature", temperature);
+    genConfig.put("temperature", effectiveTemp);
     genConfig.put("maxOutputTokens", maxTokens);
     body.put("generationConfig", genConfig);
     return body;

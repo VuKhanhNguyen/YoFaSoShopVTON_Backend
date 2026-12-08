@@ -7,6 +7,7 @@ import com.yofaso.shop.common.Problem;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
+import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -981,6 +982,14 @@ public class SocialAuthService {
 
   String validateClientRedirectUri(String redirectUri) {
     String uri = (redirectUri == null || redirectUri.isBlank()) ? defaultWebAuthRedirect() : redirectUri.trim();
+    if (!uri.contains("://") && uri.matches("(?i)^[a-z][a-z0-9+.-]*%3a%2f%2f.*")) {
+      try {
+        // Preserve literal '+' in schemes like exp+yofaso-mobile before URLDecoder converts '+' to space
+        uri = URLDecoder.decode(uri.replace("+", "%2B"), StandardCharsets.UTF_8).trim();
+      } catch (IllegalArgumentException ignored) {
+        // Keep raw uri so validation below rejects it with OAUTH_REDIRECT_INVALID
+      }
+    }
     Problem.require(
         uri.length() <= 500 && !uri.contains("\r") && !uri.contains("\n") && !uri.contains(" "),
         400,
@@ -993,6 +1002,9 @@ public class SocialAuthService {
         "OAUTH_REDIRECT_INVALID",
         "Redirect URI không được phép.");
     boolean allowed = allowedRedirectPrefixes.stream().anyMatch(p -> lower.startsWith(p.toLowerCase(Locale.ROOT)));
+    if (!allowed) {
+      log.warn("oauth_redirect_rejected redirectUri={} allowedPrefixes={}", uri, allowedRedirectPrefixes);
+    }
     Problem.require(
         allowed,
         400,
@@ -1029,11 +1041,15 @@ public class SocialAuthService {
     if (mobileWebUrl != null && !mobileWebUrl.isBlank() && !list.contains(mobileWebUrl)) {
       list.add(mobileWebUrl);
     }
-    if (list.stream().noneMatch(p -> p.equalsIgnoreCase("yofasomobile://"))) {
-      list.add("yofasomobile://");
-    }
-    if (list.stream().noneMatch(p -> p.equalsIgnoreCase("exp://"))) {
-      list.add("exp://");
+    for (String builtIn : List.of(
+        "yofasomobile://",
+        "exp://",
+        "exps://",
+        "exp+yofaso-mobile://",
+        "com.yofaso.shop://")) {
+      if (list.stream().noneMatch(p -> p.equalsIgnoreCase(builtIn))) {
+        list.add(builtIn);
+      }
     }
     return List.copyOf(list);
   }

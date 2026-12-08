@@ -54,4 +54,66 @@ class SocialAuthServiceTest {
         PasswordResetService.email("Abc@Gmail.COM "),
         PasswordResetService.email("abc@gmail.com"));
   }
+
+  @Test
+  void validateClientRedirectUriAcceptsAppSchemesAndDoubleEncodedWhileBlockingOpenRedirects() {
+    var service =
+        new SocialAuthService(
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "https://api.yofaso.id.vn",
+            "http://localhost:8081",
+            "yofasomobile://,exp://,http://localhost:8081",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "");
+
+    assertEquals("yofasomobile://auth-callback", service.validateClientRedirectUri("yofasomobile://auth-callback"));
+    assertEquals(
+        "exp://192.168.1.5:8081/--/auth-callback",
+        service.validateClientRedirectUri("exp://192.168.1.5:8081/--/auth-callback"));
+    assertEquals(
+        "exps://abc.exp.direct/--/auth-callback",
+        service.validateClientRedirectUri("exps://abc.exp.direct/--/auth-callback"));
+    assertEquals(
+        "exp+yofaso-mobile://auth-callback",
+        service.validateClientRedirectUri("exp+yofaso-mobile://auth-callback"));
+    assertEquals(
+        "com.yofaso.shop://auth-callback",
+        service.validateClientRedirectUri("com.yofaso.shop://auth-callback"));
+    assertEquals("http://localhost:8081/auth", service.validateClientRedirectUri("http://localhost:8081/auth"));
+
+    assertEquals(
+        "yofasomobile://auth-callback",
+        service.validateClientRedirectUri("yofasomobile%3A%2F%2Fauth-callback"));
+    assertEquals(
+        "exp+yofaso-mobile://auth-callback",
+        service.validateClientRedirectUri("exp+yofaso-mobile%3A%2F%2Fauth-callback"));
+    assertEquals(
+        "http://localhost:8081/auth",
+        service.validateClientRedirectUri("http%3A%2F%2Flocalhost%3A8081%2Fauth"));
+
+    for (String bad :
+        new String[] {
+          "https://evil.example/steal",
+          "https%3A%2F%2Fevil.example%2Fsteal",
+          "javascript:alert(1)",
+          "yofasomobile%3A%2F%2Fauth-callback%0D%0AX-Injected:1"
+        }) {
+      Problem ex = assertThrows(Problem.class, () -> service.validateClientRedirectUri(bad), bad);
+      assertEquals("OAUTH_REDIRECT_INVALID", ex.code);
+    }
+  }
 }

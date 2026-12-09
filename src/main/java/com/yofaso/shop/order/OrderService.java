@@ -31,7 +31,7 @@ public class OrderService {
   public static final String SUMMARY =
       "SELECT MaDonHang AS orderId,MaNguoiDung AS userId,KenhBanHang AS channel,TenNguoiNhan AS"
           + " recipientName,SoDienThoaiNhan AS phone,DiaChiGiaoChiTiet AS address,TrangThaiDonHang"
-          + " AS status,TrangThaiThanhToan AS paymentStatus,PhuongThucThanhToan AS"
+          + " AS status,SoLanGiao AS deliveryAttempts,TrangThaiThanhToan AS paymentStatus,PhuongThucThanhToan AS"
           + " paymentMethod,(PhuongThucThanhToan='VIETQR_CHUYEN_KHOAN_ONLINE'"
           + " AND TrangThaiThanhToan='CHUA_THANH_TOAN'"
           + " AND NgayTao <= CURRENT_TIMESTAMP - INTERVAL 15 MINUTE) AS paymentExpired,"
@@ -1622,10 +1622,18 @@ public class OrderService {
         "ORDER_STATE_INVALID",
         "Không phải đơn bạn đang giao.");
     int soLanGiao = ((Number) o.getOrDefault("SoLanGiao", 0)).intValue();
-    boolean shouldReturn = soLanGiao >= 3 || "TU_CHOI_NHAN".equals(reason);
+    String normReason = reason == null ? "" : reason.trim().toUpperCase(Locale.ROOT);
+    boolean isCarrierReturn = o.get("MaDonViVanChuyen") != null;
+    boolean shouldReturn =
+        soLanGiao >= 3
+            || "TU_CHOI_NHAN".equals(normReason)
+            || "KHACH_TU_CHOI".equals(normReason)
+            || isWarehouseOn3pl;
     String targetStatus = shouldReturn ? "TRA_HANG" : "DANG_GIAO_HANG";
-    String reasonLabel = com.yofaso.shop.common.VietnameseLabels.label(reason);
-    String fullNote = (note != null && !note.isBlank()) ? note : reasonLabel;
+    String labelKey = "KHACH_TU_CHOI".equals(normReason) ? "TU_CHOI_NHAN" : normReason;
+    String reasonLabel = com.yofaso.shop.common.VietnameseLabels.label(labelKey);
+    String fullNote = (note != null && !note.isBlank()) ? note.trim() : reasonLabel;
+    if (fullNote.length() > 255) fullNote = fullNote.substring(0, 255);
     db.exec(
         "UPDATE DonHang SET TrangThaiDonHang=?, SoLanGiao=SoLanGiao+?, GhiChuDonHang=? WHERE MaDonHang=?",
         targetStatus,
@@ -1646,7 +1654,8 @@ public class OrderService {
       notifyRole(
           "ROLE_STAFF_WAREHOUSE",
           "Kiện hàng hoàn #" + id + " chờ tiếp nhận",
-          "Shipper chuyển hoàn đơn #" + id + " (" + fullNote + "). Vui lòng kiểm định khi nhận kiện tại kho.",
+          (isCarrierReturn ? "Đối tác vận chuyển" : "Shipper")
+              + " chuyển hoàn đơn #" + id + " (" + fullNote + "). Vui lòng kiểm định khi nhận kiện tại kho.",
           "DON_HANG",
           "/warehouse/fulfillment?tab=handover");
       notifyRole(

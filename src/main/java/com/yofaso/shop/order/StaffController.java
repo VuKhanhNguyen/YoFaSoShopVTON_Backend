@@ -551,8 +551,12 @@ public class StaffController {
     Problem.require(
         threshold >= 0 && threshold <= 1000, 422, "THRESHOLD_INVALID", "Ngưỡng 0..1000.");
     return db.rows(
-        CatalogService.VARIANT
-            + " WHERE SoLuongTonKho<=? ORDER BY SoLuongTonKho,MaBienThe LIMIT ? OFFSET ?",
+        "SELECT b.MaBienThe AS variantId,b.MaSanPham AS productId,p.TenSanPham AS productName,"
+            + "b.MaQuanLyHangHoa AS sku,b.KichCo AS size,b.TenMau AS colorName,b.MaMauSac AS colors,"
+            + "b.GiaNiemYet AS price,b.GiaKhuyenMai AS salePrice,b.SoLuongTonKho AS stock,"
+            + "b.ViTriGiaKe AS shelf,b.TrangThai AS status "
+            + "FROM BienTheSanPham b JOIN SanPham p ON p.MaSanPham=b.MaSanPham "
+            + "WHERE b.SoLuongTonKho<=? ORDER BY b.SoLuongTonKho,b.MaBienThe LIMIT ? OFFSET ?",
         threshold,
         size,
         Db.offset(page, size));
@@ -1693,11 +1697,14 @@ public class StaffController {
         "tonCuoi", tonCuoi);
   }
 
-  /** Admin hủy đơn chưa giao; không tự hoàn tiền khi chưa đối soát. */
+  /** Admin hủy đơn chưa giao; lưu lý do hủy và không tự hoàn tiền khi chưa đối soát. */
   @PostMapping("/admin/orders/{id}/cancel")
   @PreAuthorize("hasRole('SHOP_ADMIN')")
-  public Map<String, Object> adminCancel(@PathVariable String id, Authentication a) {
-    return orders.cancel(id, a.getName(), false, false);
+  public Map<String, Object> adminCancel(
+      @PathVariable String id,
+      @RequestBody(required = false) OrderController.CancelRequest b,
+      Authentication a) {
+    return orders.cancel(id, a.getName(), false, false, true, b == null ? null : b.reason(), null);
   }
 
   /** Mở ca; khóa cashier để không có hai ca mở đồng thời. */
@@ -2209,7 +2216,8 @@ public class StaffController {
 
     var codExpectedRow =
         db.one(
-            "SELECT COALESCE(SUM(COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia), 0) AS total "
+            "SELECT COALESCE(SUM(CASE WHEN d.MaDonViVanChuyen IS NULL THEN COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia ELSE 0 END), 0) AS total,"
+                + " COALESCE(SUM(CASE WHEN d.MaDonViVanChuyen IS NOT NULL THEN COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia ELSE 0 END), 0) AS total3pl "
                 + "FROM DonHang d LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT' AND d.PhuongThucThanhToan='COD_TIEN_MAT_KHI_NHAN'" + df,
             dArgs);
@@ -2221,6 +2229,7 @@ public class StaffController {
                 + " FROM QuyetToanCOD WHERE 1=1" + codDateFilter,
             dArgs);
     BigDecimal codExpectedVal = Db.money(codExpectedRow, "total").max(BigDecimal.ZERO);
+    BigDecimal cod3plVal = Db.money(codExpectedRow, "total3pl").max(BigDecimal.ZERO);
     BigDecimal codConfirmedVal = Db.money(codSettlementTotals, "confirmed");
     BigDecimal codPendingVal = Db.money(codSettlementTotals, "pending");
     BigDecimal qrExpVal = Db.money(qrExpected, "total");
@@ -2249,6 +2258,15 @@ public class StaffController {
             "expected", codExpectedVal,
             "actual", codConfirmedVal,
             "pending", codPendingVal));
+    if (cod3plVal.compareTo(BigDecimal.ZERO) > 0) {
+      flows.add(
+          Map.of(
+              "id", "cod_3pl",
+              "label", "Tiền COD Đối tác vận chuyển 3PL",
+              "source", "Đơn 3PL đã hoàn tất (đối soát trực tiếp với ĐVVC)",
+              "expected", cod3plVal,
+              "actual", cod3plVal));
+    }
 
     Map<String, Object> result = new LinkedHashMap<>();
     result.put("daily", daily);

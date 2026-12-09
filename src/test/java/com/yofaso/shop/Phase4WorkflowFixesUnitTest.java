@@ -174,4 +174,123 @@ class Phase4WorkflowFixesUnitTest {
     var skus = (List<String>) items.getFirst().get("skus");
     assertEquals(List.of("YFS-ASM-TRANG-M", "YFS-ASM-TRANG-L"), skus);
   }
+
+  @Test
+  void threePlDeliveryFailedTransitionsImmediatelyToTraHang() {
+    Db db = mock(Db.class);
+    InventoryService stock = mock(InventoryService.class);
+    Idempotency keys = mock(Idempotency.class);
+    NotificationService notif = mock(NotificationService.class);
+    OrderService orders = new OrderService(db, stock, keys, notif);
+
+    when(db.one(contains("SELECT * FROM DonHang WHERE MaDonHang=? FOR UPDATE"), eq("DH00000701")))
+        .thenReturn(
+            Db.row(
+                "MaDonHang", "DH00000701",
+                "MaNguoiDung", "ND_CUST",
+                "TrangThaiDonHang", "DANG_GIAO_HANG",
+                "MaDonViVanChuyen", "DV00000001",
+                "SoLanGiao", 1));
+    when(db.count(contains("TenVaiTro='ROLE_SHOP_ADMIN'"), eq("ND_WH"))).thenReturn(0L);
+    when(db.count(contains("TenVaiTro='ROLE_STAFF_WAREHOUSE'"), eq("ND_WH"))).thenReturn(1L);
+    when(db.rows(contains("FROM LichSuDiemThuong"), any(), any())).thenReturn(List.of());
+    when(db.one(startsWith(OrderService.SUMMARY), eq("DH00000701")))
+        .thenReturn(
+            Db.row(
+                "orderId", "DH00000701",
+                "status", "TRA_HANG",
+                "deliveryAttempts", 1,
+                "discount", BigDecimal.ZERO,
+                "shippingFee", BigDecimal.ZERO));
+    when(db.rows(contains("FROM ChiTietDonHang c WHERE c.MaDonHang=?"), eq("DH00000701")))
+        .thenReturn(List.of());
+    when(db.rows(contains("JOIN VaiTro v ON v.MaVaiTro=nv.MaVaiTro WHERE v.TenVaiTro=?"), anyString()))
+        .thenReturn(List.of(Db.row("MaNguoiDung", "ND_WH")));
+
+    var res = orders.deliveryFailed("DH00000701", "ND_WH", "KHACH_TU_CHOI", "GHN báo hoàn hàng");
+    assertEquals("TRA_HANG", res.get("status"));
+    verify(db)
+        .exec(
+            contains("UPDATE DonHang SET TrangThaiDonHang=?, SoLanGiao=SoLanGiao+?"),
+            eq("TRA_HANG"),
+            eq(0),
+            eq("GHN báo hoàn hàng"),
+            eq("DH00000701"));
+    verify(notif)
+        .notifyRole(
+            eq("ROLE_STAFF_WAREHOUSE"),
+            contains("Kiện hàng hoàn #DH00000701"),
+            contains("Đối tác vận chuyển chuyển hoàn"),
+            eq("DON_HANG"),
+            anyString());
+  }
+
+  @Test
+  void orderSummaryIncludesDeliveryAttempts() {
+    assertTrue(OrderService.SUMMARY.contains("SoLanGiao AS deliveryAttempts"));
+  }
+
+  @Test
+  void adminCancelForwardsReasonAndLowStockJoinsProductName() {
+    Db db = mock(Db.class);
+    OrderService orders = mock(OrderService.class);
+    StaffController ctrl =
+        new StaffController(
+            db, orders, mock(InventoryService.class), mock(PasswordEncoder.class), mock(Idempotency.class), null, null);
+
+    when(orders.cancel("DH00000702", "ND_ADMIN", false, false, true, "Khách đổi lịch", null))
+        .thenReturn(Db.row("orderId", "DH00000702", "status", "DA_HUY"));
+    var cancelled =
+        ctrl.adminCancel(
+            "DH00000702",
+            new OrderController.CancelRequest("Khách đổi lịch"),
+            auth("ND_ADMIN", "ROLE_SHOP_ADMIN"));
+    assertEquals("DA_HUY", cancelled.get("status"));
+    verify(orders).cancel("DH00000702", "ND_ADMIN", false, false, true, "Khách đổi lịch", null);
+
+    when(db.rows(contains("JOIN SanPham p"), eq(10), eq(20), eq(0)))
+        .thenReturn(List.of(Db.row("variantId", "BT00000001", "productName", "Áo Sơ Mi Lụa", "stock", 3)));
+    var low = ctrl.lowStock(10, 0, 20);
+    assertEquals(1, low.size());
+    assertEquals("Áo Sơ Mi Lụa", low.getFirst().get("productName"));
+    verify(db).rows(contains("p.TenSanPham AS productName"), eq(10), eq(20), eq(0));
+  }
+
+  @Test
+  void financeReportSeparatesInternalAnd3plCod() {
+    Db db = mock(Db.class);
+    StaffController ctrl =
+        new StaffController(
+            db,
+            mock(OrderService.class),
+            mock(InventoryService.class),
+            mock(PasswordEncoder.class),
+            mock(Idempotency.class),
+            mock(NotificationService.class),
+            null);
+
+    when(db.rows(anyString())).thenReturn(List.of());
+    when(db.count(anyString())).thenReturn(5L);
+    when(db.one(contains("PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE', 'VIETQR_TAI_QUAY', 'COD_VIETQR_KHI_NHAN')")))
+        .thenReturn(Map.of("total", BigDecimal.ZERO));
+    when(db.one(contains("AND d.PhuongThucThanhToan='TIEN_MAT_TAI_QUAY'")))
+        .thenReturn(Map.of("total", BigDecimal.ZERO));
+    when(db.one(contains("SUM(c.TienMatKiemDemThucTe - c.TienMatDauCa)")))
+        .thenReturn(Map.of("total", BigDecimal.ZERO));
+    when(db.one(contains("AND d.PhuongThucThanhToan='COD_TIEN_MAT_KHI_NHAN'")))
+        .thenReturn(Map.of("total", BigDecimal.valueOf(300_000), "total3pl", BigDecimal.valueOf(450_000)));
+    when(db.one(contains("SELECT COALESCE(SUM(CASE WHEN TrangThai='DA_QUYET_TOAN'")))
+        .thenReturn(Map.of("confirmed", BigDecimal.valueOf(300_000), "pending", BigDecimal.ZERO));
+
+    Map<String, Object> report = ctrl.financeReport();
+    @SuppressWarnings("unchecked")
+    List<Map<String, Object>> flows = (List<Map<String, Object>>) report.get("flows");
+    var codFlow = flows.stream().filter(f -> "cod".equals(f.get("id"))).findFirst().orElseThrow();
+    var cod3plFlow = flows.stream().filter(f -> "cod_3pl".equals(f.get("id"))).findFirst().orElseThrow();
+    assertEquals(0, BigDecimal.valueOf(300_000).compareTo(Db.money(codFlow, "expected")));
+    assertEquals(0, BigDecimal.valueOf(300_000).compareTo(Db.money(codFlow, "actual")));
+    assertEquals(0, BigDecimal.valueOf(450_000).compareTo(Db.money(cod3plFlow, "expected")));
+    assertEquals(0, BigDecimal.valueOf(450_000).compareTo(Db.money(cod3plFlow, "actual")));
+    verify(db).one(contains("WHEN d.MaDonViVanChuyen IS NULL"));
+  }
 }

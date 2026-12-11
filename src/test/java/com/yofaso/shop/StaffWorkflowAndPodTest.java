@@ -673,7 +673,6 @@ class StaffWorkflowAndPodTest {
             "CHUYEN_KHOAN",
             "VIETQR_SHOP_TAI_CUA",
             "COD_VIETQR_KHI_NHAN",
-            "DIEM_THUONG",
             "ROLE_WALK_IN_CUSTOMER",
             "CONG_MUA_HANG",
             "DOI_GIAM_GIA",

@@ -39,7 +39,7 @@ public class VietnameseLabels implements ResponseBodyAdvice<Object> {
         { "DA_HOAN_TIEN", "Đã hoàn tiền" },
         { "COD_TIEN_MAT_KHI_NHAN", "COD - tiền mặt khi nhận" }, { "COD_VIETQR_KHI_NHAN", "COD - VietQR khi nhận" },
         { "VIETQR_CHUYEN_KHOAN_ONLINE", "VietQR chuyển khoản online" }, { "TIEN_MAT_TAI_QUAY", "Tiền mặt tại quầy" },
-        { "VIETQR_TAI_QUAY", "VietQR tại quầy" }, { "DIEM_THUONG", "Thanh toán bằng điểm thưởng" },
+        { "VIETQR_TAI_QUAY", "VietQR tại quầy" },
         { "ONLINE_APP", "Online" }, { "TAI_QUAY_POS", "Tại quầy POS" }, { "CHO_XU_LY", "Chờ xử lý" },
         { "DANG_RENDER_GPU", "Đang tạo ảnh thử đồ" }, { "THANH_CONG", "Thành công" }, { "THAT_BAI", "Thất bại" },
         { "CHUA_XEM", "Chưa xem" }, { "DA_THU_THEM", "Đã thử thêm" }, { "DA_THEM_GIO_HANG", "Đã thêm giỏ hàng" },

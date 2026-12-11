@@ -258,7 +258,7 @@ CREATE TABLE DonHang (
     PhiVanChuyen DECIMAL(12, 2) NOT NULL DEFAULT 0.00 COMMENT 'Cước phí vận chuyển giao hàng tận nhà',
   
     -- Thanh toán tích hợp (Triệt tiêu bảng GiaoDichThanhToan riêng):
-    PhuongThucThanhToan ENUM('COD_TIEN_MAT_KHI_NHAN', 'COD_VIETQR_KHI_NHAN', 'VIETQR_CHUYEN_KHOAN_ONLINE', 'TIEN_MAT_TAI_QUAY', 'VIETQR_TAI_QUAY', 'DIEM_THUONG') NOT NULL COMMENT 'Phương thức thanh toán (gồm COD VietQR khi nhận và thanh toán 100% bằng điểm 0đ)',
+    PhuongThucThanhToan ENUM('COD_TIEN_MAT_KHI_NHAN', 'COD_VIETQR_KHI_NHAN', 'VIETQR_CHUYEN_KHOAN_ONLINE', 'TIEN_MAT_TAI_QUAY', 'VIETQR_TAI_QUAY') NOT NULL COMMENT 'Phương thức thanh toán (5 PTTT; điểm thưởng chỉ là giảm trừ vào TienGiamGia, không phải PTTT)',
     TrangThaiThanhToan ENUM('CHUA_THANH_TOAN', 'DA_THANH_TOAN', 'DA_HOAN_TIEN') NOT NULL DEFAULT 'CHUA_THANH_TOAN' COMMENT 'Trạng thái thanh toán',
     MaGiaoDichNgoai VARCHAR(100) NULL COMMENT 'Mã tham chiếu chuyển khoản ngân hàng (VietQR FT code)',
     ThoiGianThanhToan DATETIME NULL COMMENT 'Thời điểm ghi nhận tiền về',
@@ -769,3 +769,30 @@ BEGIN
 END //
 
 DELIMITER ;
+
+-- =====================================================================================
+-- MIGRATION THỦ CÔNG (GIAI ĐOẠN 5): LOẠI BỎ 'DIEM_THUONG' KHỎI DonHang.PhuongThucThanhToan
+-- Điểm thưởng chỉ là hình thức giảm trừ tiền đơn hàng (TienGiamGia + LichSuDiemThuong),
+-- không phải phương thức thanh toán.
+-- Hướng dẫn: Copy toàn bộ đoạn SQL bên trong khối /* ... */ dưới đây và chạy trực tiếp
+-- trên CSDL hiện tại (đặt trong khối comment để init mới từ schema.sql không bị lỗi strict mode).
+-- =====================================================================================
+/*
+START TRANSACTION;
+
+-- 1. Chuyển toàn bộ đơn cũ từng ghi nhận 'DIEM_THUONG' về PTTT nền theo kênh bán
+UPDATE DonHang
+   SET PhuongThucThanhToan = CASE
+           WHEN LoaiDonHang = 'TAI_QUAY_POS' THEN 'TIEN_MAT_TAI_QUAY'
+           ELSE 'COD_TIEN_MAT_KHI_NHAN'
+       END
+ WHERE PhuongThucThanhToan = 'DIEM_THUONG';
+
+-- 2. Thu hẹp ENUM DonHang.PhuongThucThanhToan còn đúng 5 phương thức hợp lệ
+ALTER TABLE DonHang
+    MODIFY COLUMN PhuongThucThanhToan
+        ENUM('COD_TIEN_MAT_KHI_NHAN', 'COD_VIETQR_KHI_NHAN', 'VIETQR_CHUYEN_KHOAN_ONLINE', 'TIEN_MAT_TAI_QUAY', 'VIETQR_TAI_QUAY')
+        NOT NULL COMMENT 'Phương thức thanh toán (5 PTTT; điểm thưởng chỉ là giảm trừ vào TienGiamGia, không phải PTTT)';
+
+COMMIT;
+*/

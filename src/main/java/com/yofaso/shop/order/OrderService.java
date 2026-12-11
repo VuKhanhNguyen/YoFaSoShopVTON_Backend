@@ -12,10 +12,14 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import com.yofaso.shop.auth.OtpMailSender;
 import com.yofaso.shop.common.Db;
 import com.yofaso.shop.common.Idempotency;
 import com.yofaso.shop.common.Problem;
@@ -28,6 +32,7 @@ public class OrderService {
   private final InventoryService stock;
   private final Idempotency keys;
   private final NotificationService notifications;
+  private final OtpMailSender mailSender;
   public static final String SUMMARY =
       "SELECT MaDonHang AS orderId,MaNguoiDung AS userId,KenhBanHang AS channel,TenNguoiNhan AS"
           + " recipientName,SoDienThoaiNhan AS phone,DiaChiGiaoChiTiet AS address,TrangThaiDonHang"
@@ -38,6 +43,7 @@ public class OrderService {
           + " TienGiamGia AS discount,PhiVanChuyen AS shippingFee,SoTienThuHo AS"
           + " collectAmount,MaNguoiGiaoHang AS shipperId,MaDonViVanChuyen AS carrierId,MaVanDonNgoai AS externalTrackingCode,"
           + " (SELECT TenDonVi FROM DonViVanChuyen WHERE MaDonViVanChuyen=DonHang.MaDonViVanChuyen) AS carrierName,"
+          + " (SELECT SoDienThoaiLienHe FROM DonViVanChuyen WHERE MaDonViVanChuyen=DonHang.MaDonViVanChuyen) AS carrierPhone,"
           + " (SELECT MauUrlTraCuu FROM DonViVanChuyen WHERE MaDonViVanChuyen=DonHang.MaDonViVanChuyen) AS carrierTrackingTemplate,"
           + " MaCaLamViec AS shiftId,MaKhuyenMai AS promotionId,GhiChuDonHang AS orderNote,"
           + " AnhBangChungGiaoHang AS podKey,ThoiGianThanhToan AS paidAt,NgayCapNhat AS updatedAt,"
@@ -51,17 +57,42 @@ public class OrderService {
 
   /** Tương thích unit test không dùng NotificationService. */
   public OrderService(Db db, InventoryService stock, Idempotency keys) {
-    this(db, stock, keys, null);
+    this(db, stock, keys, null, (OtpMailSender) null);
   }
 
-  /** Nhận kho, idempotency và dịch vụ thông báo trong cùng transaction MySQL. */
-  @Autowired
+  /** Tương thích unit test có NotificationService nhưng không cấu hình email. */
   public OrderService(
       Db db, InventoryService stock, Idempotency keys, NotificationService notifications) {
+    this(db, stock, keys, notifications, (OtpMailSender) null);
+  }
+
+  private OrderService(
+      Db db,
+      InventoryService stock,
+      Idempotency keys,
+      NotificationService notifications,
+      OtpMailSender mailSender) {
     this.db = db;
     this.stock = stock;
     this.keys = keys;
     this.notifications = notifications;
+    this.mailSender = mailSender;
+  }
+
+  /** Nhận kho, idempotency, thông báo và email tùy chọn trong Spring context. */
+  @Autowired
+  public OrderService(
+      Db db,
+      InventoryService stock,
+      Idempotency keys,
+      NotificationService notifications,
+      ObjectProvider<OtpMailSender> mailSenderProvider) {
+    this(
+        db,
+        stock,
+        keys,
+        notifications,
+        mailSenderProvider != null ? mailSenderProvider.getIfAvailable() : null);
   }
 
   private static final String VARIANT_IMAGE_ID_SUBQUERY =
@@ -291,11 +322,13 @@ public class OrderService {
     String id = keys.resourceId(actor, scope, key, "DH");
     String method = pos ? "TIEN_MAT_TAI_QUAY" : "COD_TIEN_MAT_KHI_NHAN";
     boolean isVietQr = false;
-    boolean requestedPointsMethod = false;
     if (b.paymentMethod() != null) {
       String reqMethod = b.paymentMethod().trim().toUpperCase(Locale.ROOT);
       if ("DIEM_THUONG".equals(reqMethod)) {
-        requestedPointsMethod = true;
+        throw new Problem(
+            422,
+            "PAYMENT_METHOD_INVALID",
+            "Điểm thưởng chỉ là hình thức giảm trừ tiền đơn hàng như voucher, không phải phương thức thanh toán.");
       } else if (pos) {
         if (Set.of("VIETQR", "QR", "CARD", "VIETQR_TAI_QUAY").contains(reqMethod)) {
           method = "VIETQR_TAI_QUAY";
@@ -307,19 +340,10 @@ public class OrderService {
       }
     }
 
-    // Xử lý 3 ngưỡng thanh toán VietQR khi đổi điểm thưởng & chặn chọn DIEM_THUONG khi còn tiền phải trả
+    // Xử lý ngưỡng thanh toán VietQR khi đổi điểm/voucher: đơn 0đ giữ PTTT nền theo kênh và ghi nhận DA_THANH_TOAN
     boolean zeroTotalOrder = total.compareTo(BigDecimal.ZERO) == 0;
-    boolean paidByPoints = quote.redeemedPoints() > 0 && zeroTotalOrder;
-    if (requestedPointsMethod && !paidByPoints) {
-      throw new Problem(
-          422,
-          "PAYMENT_METHOD_INVALID",
-          "Điểm thưởng chỉ dùng để giảm trừ trực tiếp vào tiền đơn hàng như voucher, không thể dùng làm phương thức thanh toán khi đơn hàng vẫn còn số tiền cần trả.");
-    }
-    if (paidByPoints) {
-      method = "DIEM_THUONG";
-      isVietQr = false;
-    } else if (zeroTotalOrder) {
+    if (zeroTotalOrder) {
+      method = pos ? "TIEN_MAT_TAI_QUAY" : "COD_TIEN_MAT_KHI_NHAN";
       isVietQr = false;
     } else if (isVietQr
         && total.compareTo(BigDecimal.ZERO) > 0
@@ -1829,7 +1853,7 @@ public class OrderService {
         "Kiện hàng chưa ở trạng thái sẵn sàng bàn giao đối tác vận chuyển.");
     var carrier =
         db.one(
-            "SELECT MaDonViVanChuyen, TenDonVi, DangHoatDong FROM DonViVanChuyen WHERE MaDonViVanChuyen=?",
+            "SELECT MaDonViVanChuyen, TenDonVi, SoDienThoaiLienHe, MauUrlTraCuu, DangHoatDong FROM DonViVanChuyen WHERE MaDonViVanChuyen=?",
             carrierId);
     Problem.require(
         ((Number) carrier.getOrDefault("DangHoatDong", 0)).intValue() == 1,
@@ -1855,10 +1879,39 @@ public class OrderService {
     }
     db.audit(actor, "ORDER_ASSIGN_CARRIER", id);
     if (o.get("MaNguoiDung") != null) {
+      String userId = Db.text(o, "MaNguoiDung");
+      String carrierName = Db.text(carrier, "TenDonVi");
       String msg =
-          "Đơn hàng #" + id + " đã bàn giao cho đơn vị vận chuyển " + Db.text(carrier, "TenDonVi")
+          "Đơn hàng #" + id + " đã bàn giao cho đơn vị vận chuyển " + carrierName
               + (cleanCode.isBlank() ? "." : " (Mã vận đơn: " + cleanCode + ").");
-      notice(Db.text(o, "MaNguoiDung"), id, msg);
+      notice(userId, id, msg);
+      if (mailSender != null && mailSender.isConfigured() && !cleanCode.isBlank()) {
+        try {
+          var emailRows = db.rows("SELECT Email FROM NguoiDung WHERE MaNguoiDung=? LIMIT 1", userId);
+          String recipientEmail = emailRows.isEmpty() ? "" : Db.text(emailRows.getFirst(), "Email");
+          if (!recipientEmail.isBlank()) {
+            String tpl = Db.text(carrier, "MauUrlTraCuu");
+            String trackingUrl = tpl.isBlank() ? null : tpl.replace("{code}", cleanCode);
+            String carrierPhone = Db.text(carrier, "SoDienThoaiLienHe");
+            String recipientName = Db.text(o, "TenNguoiNhan");
+            Runnable sendEmail = () -> mailSender.sendShippingTracking(
+                recipientEmail, id, recipientName, carrierName, cleanCode, trackingUrl, carrierPhone);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      sendEmail.run();
+                    }
+                  });
+            } else {
+              sendEmail.run();
+            }
+          }
+        } catch (Exception ignored) {
+          // Best-effort email; không ảnh hưởng giao dịch xuất kho.
+        }
+      }
     }
     return detail(id);
   }

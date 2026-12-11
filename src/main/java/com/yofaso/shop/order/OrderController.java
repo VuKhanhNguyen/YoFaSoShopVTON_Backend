@@ -40,7 +40,7 @@ public class OrderController {
       @DecimalMin("0") BigDecimal cashReceived,
       @Pattern(
               regexp =
-                  "^(COD_TIEN_MAT_KHI_NHAN|VIETQR_CHUYEN_KHOAN_ONLINE|TIEN_MAT_TAI_QUAY|VIETQR_TAI_QUAY|DIEM_THUONG|COD|VIETQR|QR|CARD)$")
+                  "^(COD_TIEN_MAT_KHI_NHAN|VIETQR_CHUYEN_KHOAN_ONLINE|TIEN_MAT_TAI_QUAY|VIETQR_TAI_QUAY|COD|VIETQR|QR|CARD)$")
           String paymentMethod,
       @Size(max = 20) String sessionId,
       @Min(0) @Max(500) Integer redeemPoints,

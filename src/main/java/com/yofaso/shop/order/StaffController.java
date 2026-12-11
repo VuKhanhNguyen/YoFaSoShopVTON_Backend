@@ -1406,7 +1406,7 @@ public class StaffController {
           Set.of("TIEN_MAT_TAI_QUAY", "VIETQR_TAI_QUAY").contains(oldPm),
           409,
           "PAYMENT_METHOD_LOCKED",
-          "Không thể đổi phương thức cho đơn thanh toán bằng điểm thưởng hoặc phương thức khác.");
+          "Chỉ hỗ trợ đổi phương thức cho đơn tiền mặt hoặc VietQR tại quầy.");
       if ("VIETQR_TAI_QUAY".equals(newPm)) {
         var totRow =
             db.one(
@@ -1879,6 +1879,25 @@ public class StaffController {
     return Map.of("paused", true);
   }
 
+  public record PromotionStatusRequest(
+      @NotBlank @Pattern(regexp = "^(DANG_DIEN_RA|TAM_DUNG|KET_THUC)$") String status) {}
+
+  /** Chuyển trạng thái voucher trực tiếp từ dropdown quản trị (DANG_DIEN_RA / TAM_DUNG / KET_THUC). */
+  @PatchMapping("/admin/promotions/{id}/status")
+  @PreAuthorize("hasRole('SHOP_ADMIN')")
+  public Map<String, Object> updatePromotionStatus(
+      @PathVariable String id,
+      @Valid @RequestBody PromotionStatusRequest b,
+      Authentication a) {
+    Problem.require(
+        db.exec("UPDATE KhuyenMai SET TrangThai=? WHERE MaKhuyenMai=?", b.status(), id) == 1,
+        404,
+        "NOT_FOUND",
+        "Không có voucher.");
+    db.audit(a.getName(), "PROMOTION_STATUS_" + b.status(), id);
+    return Map.of("promotionId", id, "status", b.status());
+  }
+
   /** Cập nhật thông tin giao hàng/người nhận/ghi chú đơn hàng cho admin. */
   @PatchMapping("/admin/orders/{id}")
   @Transactional
@@ -2046,7 +2065,7 @@ public class StaffController {
         .toList();
   }
 
-  /** Thống kê doanh thu & đối soát tài chính theo kỳ lọc (from..to) gồm đủ 6 PTTT và so sánh Tiền mặt vs Chuyển khoản theo ngày. */
+  /** Thống kê doanh thu & đối soát tài chính theo kỳ lọc (from..to) gồm đủ 5 PTTT và so sánh Tiền mặt vs Chuyển khoản theo ngày. */
   public Map<String, Object> financeReport() {
     return financeReport(null, null);
   }
@@ -2089,8 +2108,7 @@ public class StaffController {
         db.rows(
             "SELECT DATE_FORMAT(d.NgayTao, '%Y-%m-%d') AS day, "
                 + "COALESCE(SUM(CASE WHEN d.PhuongThucThanhToan IN ('TIEN_MAT_TAI_QUAY','COD_TIEN_MAT_KHI_NHAN') THEN (COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia) ELSE 0 END), 0) AS cash, "
-                + "COALESCE(SUM(CASE WHEN d.PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE','VIETQR_TAI_QUAY','COD_VIETQR_KHI_NHAN') THEN (COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia) ELSE 0 END), 0) AS transfer, "
-                + "COALESCE(SUM(CASE WHEN d.PhuongThucThanhToan='DIEM_THUONG' THEN (COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia) ELSE 0 END), 0) AS points "
+                + "COALESCE(SUM(CASE WHEN d.PhuongThucThanhToan IN ('VIETQR_CHUYEN_KHOAN_ONLINE','VIETQR_TAI_QUAY','COD_VIETQR_KHI_NHAN') THEN (COALESCE(ct.subtotal, 0) + d.PhiVanChuyen - d.TienGiamGia) ELSE 0 END), 0) AS transfer "
                 + "FROM DonHang d "
                 + "LEFT JOIN (SELECT MaDonHang, SUM(SoLuong * DonGiaLucDatHang) AS subtotal FROM ChiTietDonHang GROUP BY MaDonHang) ct ON ct.MaDonHang = d.MaDonHang "
                 + "WHERE d.TrangThaiDonHang='HOAN_TAT'" + df

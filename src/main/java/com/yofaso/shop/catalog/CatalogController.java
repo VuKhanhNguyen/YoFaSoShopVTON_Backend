@@ -80,13 +80,55 @@ public class CatalogController {
     this.keys = keys;
   }
 
-  /** Danh mục hiển thị cho khách vãng lai. */
+  /** Danh mục hiển thị cho khách vãng lai kèm số sản phẩm đang kinh doanh (đệ quy theo nhánh danh mục). */
   @GetMapping("/catalog/categories")
   public List<Map<String, Object>> categories() {
-    return db.rows(
-        "SELECT MaDanhMuc AS categoryId,TenDanhMuc AS name,MaDanhMucCha AS parentId,MoTa AS"
-            + " description FROM DanhMuc WHERE TrangThai='HIEN_THI' ORDER BY"
-            + " ThuTuHienThi,MaDanhMuc");
+    var rows =
+        db.rows(
+            "SELECT MaDanhMuc AS categoryId,TenDanhMuc AS name,MaDanhMucCha AS parentId,MoTa AS"
+                + " description FROM DanhMuc WHERE TrangThai='HIEN_THI' ORDER BY"
+                + " ThuTuHienThi,MaDanhMuc");
+    var directRows =
+        db.rows(
+            "SELECT p.MaDanhMuc AS categoryId, COUNT(*) AS cnt FROM SanPham p"
+                + " WHERE p.TrangThaiSanPham='DANG_KINH_DOANH'"
+                + " AND EXISTS(SELECT 1 FROM BienTheSanPham b WHERE b.MaSanPham=p.MaSanPham AND b.TrangThai<>'NGUNG_BAN')"
+                + " GROUP BY p.MaDanhMuc");
+    var directCounts = new HashMap<String, Integer>();
+    for (var r : directRows) {
+      String cid = Db.text(r, "categoryId");
+      int cnt = r.get("cnt") instanceof Number n ? n.intValue() : 0;
+      if (!cid.isBlank()) directCounts.put(cid, cnt);
+    }
+    var childrenByParent = new HashMap<String, List<String>>();
+    for (var r : rows) {
+      String cid = Db.text(r, "categoryId");
+      String pid = Db.text(r, "parentId");
+      if (!pid.isBlank()) {
+        childrenByParent.computeIfAbsent(pid, k -> new ArrayList<>()).add(cid);
+      }
+    }
+    var result = new ArrayList<Map<String, Object>>(rows.size());
+    for (var r : rows) {
+      var copy = new LinkedHashMap<>(r);
+      String cid = Db.text(r, "categoryId");
+      copy.put("productCount", countRecursive(cid, directCounts, childrenByParent, new HashSet<>()));
+      result.add(copy);
+    }
+    return result;
+  }
+
+  private static int countRecursive(
+      String cid,
+      Map<String, Integer> directCounts,
+      Map<String, List<String>> childrenByParent,
+      Set<String> visited) {
+    if (cid == null || cid.isBlank() || !visited.add(cid)) return 0;
+    int sum = directCounts.getOrDefault(cid, 0);
+    for (String child : childrenByParent.getOrDefault(cid, List.of())) {
+      sum += countRecursive(child, directCounts, childrenByParent, visited);
+    }
+    return sum;
   }
 
   /** Tìm kiếm và phân trang catalog, giá được tính theo SKU thực. */

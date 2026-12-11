@@ -92,12 +92,12 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
         .thenAnswer(inv -> Db.row("DiemTichLuy", 0, "HangThanhVien", "BAC"));
     when(db.one(contains("AS netPaid"), eq("DH00000101"))).thenReturn(Db.row("netPaid", BigDecimal.ZERO));
     when(db.one(startsWith(OrderService.SUMMARY), eq("DH00000101")))
-        .thenReturn(Db.row("orderId", "DH00000101", "status", "HOAN_TAT", "paymentMethod", "DIEM_THUONG", "discount", BigDecimal.valueOf(50_000), "shippingFee", BigDecimal.ZERO));
+        .thenReturn(Db.row("orderId", "DH00000101", "status", "HOAN_TAT", "paymentMethod", "TIEN_MAT_TAI_QUAY", "discount", BigDecimal.valueOf(50_000), "shippingFee", BigDecimal.ZERO));
     when(db.rows(contains("FROM ChiTietDonHang c WHERE c.MaDonHang=?"), eq("DH00000101"))).thenReturn(List.of());
 
     OrderService orders = new OrderService(db, stock, keys);
 
-    // Ngưỡng 1: Đổi 500 điểm phủ 100% đơn 50.000đ -> tổng 0đ -> tự động chuyển DIEM_THUONG + DA_THANH_TOAN
+    // Ngưỡng 1: Đổi 500 điểm phủ 100% đơn 50.000đ -> tổng 0đ -> giữ PTTT nền TIEN_MAT_TAI_QUAY + DA_THANH_TOAN (KHÔNG dùng DIEM_THUONG)
     when(db.one(contains("FROM BienTheSanPham b JOIN SanPham p"), eq("BT_50K")))
         .thenReturn(Db.row("MaBienThe", "BT_50K", "TenSanPham", "Phụ kiện 50K", "TenMau", "Đen", "KichCo", "F",
             "TrangThaiSanPham", "DANG_KINH_DOANH", "TrangThai", "DANG_BAN", "GiaNiemYet", BigDecimal.valueOf(50_000), "SoLuongTonKho", 5));
@@ -110,7 +110,7 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
         eq("DH00000101"), eq("ND00000027"), eq("TAI_QUAY_POS"), eq("ND00000003"), eq("CA000001"),
         isNull(), eq("Nguyễn Vũ Khanh"), eq("0795605214"), isNull(),
         eq(BigDecimal.valueOf(50_000)), eq(BigDecimal.ZERO),
-        eq("DIEM_THUONG"), eq("DA_THANH_TOAN"), eq("HOAN_TAT"), eq(BigDecimal.ZERO), isNull(), any());
+        eq("TIEN_MAT_TAI_QUAY"), eq("DA_THANH_TOAN"), eq("HOAN_TAT"), eq(BigDecimal.ZERO), isNull(), any());
     verify(db).exec(contains("INSERT INTO LichSuDiemThuong"), eq("GD00000001"), eq("ND00000027"), eq("DH00000101"), eq("DOI_GIAM_GIA"), eq(-500), eq(0), anyString());
 
     // Ngưỡng 2: Đơn 55.000đ - đổi 500 điểm (50.000đ) = còn 5.000đ -> chọn VietQR bị chặn 422 VIETQR_MIN_AMOUNT
@@ -133,7 +133,7 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
         null, List.of(new OrderController.Item("BT_60K", 1)), null, "ND00000027", BigDecimal.valueOf(10_000), "VIETQR", null, 500, true);
     assertDoesNotThrow(() -> orders.create("ND00000003", "key-10k", tenKCheckout, true));
 
-    // Chặn chọn DIEM_THUONG làm phương thức thanh toán khi đơn vẫn còn tiền > 0đ
+    // Chặn chọn DIEM_THUONG làm phương thức thanh toán kể cả khi đơn còn tiền > 0đ hay 0đ
     var invalidPointsMethod = new OrderController.Checkout(
         null, List.of(new OrderController.Item("BT_60K", 1)), null, "ND00000027", BigDecimal.ZERO, "DIEM_THUONG", null, 500, true);
     Problem pmErr = assertThrows(
@@ -141,6 +141,14 @@ class Phase1LoyaltyWalkInBirthdayUnitTest {
         () -> orders.create("ND00000003", "key-points-method-nonzero", invalidPointsMethod, true));
     assertEquals(422, pmErr.status);
     assertEquals("PAYMENT_METHOD_INVALID", pmErr.code);
+
+    var invalidPointsMethodZero = new OrderController.Checkout(
+        null, List.of(new OrderController.Item("BT_50K", 1)), null, "ND00000027", BigDecimal.ZERO, "DIEM_THUONG", null, 500, true);
+    Problem pmErrZero = assertThrows(
+        Problem.class,
+        () -> orders.create("ND00000003", "key-points-method-zero", invalidPointsMethodZero, true));
+    assertEquals(422, pmErrZero.status);
+    assertEquals("PAYMENT_METHOD_INVALID", pmErrZero.code);
 
     // Đơn online 0đ hoàn toàn do voucher (redeemedPoints = 0) -> DA_THANH_TOAN, SoTienThuHo = 0, KHÔNG gán DIEM_THUONG
     when(keys.resourceId(anyString(), anyString(), eq("key-voucher-zero"), eq("DH"))).thenReturn("DH00000102");

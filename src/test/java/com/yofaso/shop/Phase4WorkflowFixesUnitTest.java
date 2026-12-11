@@ -293,4 +293,52 @@ class Phase4WorkflowFixesUnitTest {
     assertEquals(0, BigDecimal.valueOf(450_000).compareTo(Db.money(cod3plFlow, "actual")));
     verify(db).one(contains("WHEN d.MaDonViVanChuyen IS NULL"));
   }
+
+  @Test
+  void catalogCategoriesIncludesRecursiveProductCount() {
+    Db db = mock(Db.class);
+    var ctrl = new com.yofaso.shop.catalog.CatalogController(db, null, null);
+    when(db.rows(contains("FROM DanhMuc WHERE TrangThai='HIEN_THI'")))
+        .thenReturn(
+            List.of(
+                Db.row("categoryId", "DM000001", "name", "Nam", "parentId", null, "description", ""),
+                Db.row("categoryId", "DM000010", "name", "Áo Nam", "parentId", "DM000001", "description", ""),
+                Db.row("categoryId", "DM000011", "name", "Áo Sơ Mi Nam", "parentId", "DM000010", "description", ""),
+                Db.row("categoryId", "DM000002", "name", "Nữ", "parentId", null, "description", "")));
+    when(db.rows(contains("FROM SanPham p")))
+        .thenReturn(
+            List.of(
+                Db.row("categoryId", "DM000010", "cnt", 4),
+                Db.row("categoryId", "DM000011", "cnt", 6),
+                Db.row("categoryId", "DM000002", "cnt", 15)));
+
+    var result = ctrl.categories();
+    var byId = new java.util.HashMap<String, Integer>();
+    for (var row : result) {
+      byId.put((String) row.get("categoryId"), ((Number) row.get("productCount")).intValue());
+    }
+    assertEquals(10, byId.get("DM000001"));
+    assertEquals(10, byId.get("DM000010"));
+    assertEquals(6, byId.get("DM000011"));
+    assertEquals(15, byId.get("DM000002"));
+  }
+
+  @Test
+  void adminUpdatePromotionStatusUpdatesAndAudits() {
+    Db db = mock(Db.class);
+    StaffController ctrl =
+        new StaffController(
+            db, mock(OrderService.class), mock(InventoryService.class), mock(PasswordEncoder.class), mock(Idempotency.class), null, null);
+    when(db.exec("UPDATE KhuyenMai SET TrangThai=? WHERE MaKhuyenMai=?", "KET_THUC", "KM000001"))
+        .thenReturn(1);
+
+    var res =
+        ctrl.updatePromotionStatus(
+            "KM000001",
+            new StaffController.PromotionStatusRequest("KET_THUC"),
+            auth("ND_ADMIN", "ROLE_SHOP_ADMIN"));
+    assertEquals("KM000001", res.get("promotionId"));
+    assertEquals("KET_THUC", res.get("status"));
+    verify(db).audit("ND_ADMIN", "PROMOTION_STATUS_KET_THUC", "KM000001");
+  }
 }

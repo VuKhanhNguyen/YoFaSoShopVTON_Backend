@@ -112,8 +112,8 @@ public class AiService {
     var refImages =
         db.rows(
             "SELECT h.DuongDanAnhGoc FROM HinhAnhSanPham h JOIN BienTheSanPham b ON b.MaSanPham=h.MaSanPham"
-                + " WHERE b.MaBienThe=? AND h.MaMauSac=b.MaMauSac"
-                + " AND h.DuongDanAnhGoc LIKE '%--ref%' ORDER BY h.LaAnhDaiDien DESC,h.ThuTuHienThi,h.MaHinhAnh LIMIT 1",
+                + " WHERE b.MaBienThe=? AND h.DuongDanAnhGoc LIKE '%--ref%'"
+                + " ORDER BY (h.MaMauSac = b.MaMauSac) DESC, h.LaAnhDaiDien DESC, h.ThuTuHienThi, h.MaHinhAnh LIMIT 1",
             b.variantId());
     String referenceKey =
         refImages.isEmpty() ? "" : Db.text(refImages.getFirst(), "DuongDanAnhGoc");

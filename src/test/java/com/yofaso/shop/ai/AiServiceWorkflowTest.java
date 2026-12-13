@@ -27,6 +27,7 @@ class AiServiceWorkflowTest {
   private static class FakeAiDb extends Db {
     final Map<String, Map<String, Object>> opTable = new LinkedHashMap<>();
     final List<String> executedSql = new ArrayList<>();
+    final List<String> queriedSql = new ArrayList<>();
     Map<String, Object> sessionOne = new LinkedHashMap<>();
     Map<String, Object> variantOne = new LinkedHashMap<>();
     Map<String, Object> cutoutOne = new LinkedHashMap<>();
@@ -47,6 +48,7 @@ class AiServiceWorkflowTest {
 
     @Override
     public List<Map<String, Object>> rows(String sql, Object... args) {
+      queriedSql.add(sql);
       if (sql.contains("FROM DanhMuc") && args.length > 0 && "DM000004".equals(args[0])) {
         return List.of(Map.of("MaDanhMucCha", "DM000002"));
       }
@@ -331,6 +333,14 @@ class AiServiceWorkflowTest {
     assertTrue(String.valueOf(sent.get("referenceAssetId")).startsWith("ai_reference_"));
     assertTrue(uploadedRoles.contains("reference"));
     assertEquals("KHONG_AP_DUNG", sent.get("catalogWaist"));
+    assertTrue(
+        db.queriedSql.stream()
+            .anyMatch(
+                s ->
+                    s.contains("LIKE '%--ref%'")
+                        && s.contains("ORDER BY (h.MaMauSac = b.MaMauSac) DESC")
+                        && !s.contains("AND h.MaMauSac=b.MaMauSac")),
+        "SQL chọn --ref phải ưu tiên khớp màu và fallback sang --ref cùng sản phẩm khi lệch hex màu");
 
     // Nếu ảnh --ref bị lỗi/thiếu trên storage, lượt thử đồ chính vẫn gửi đi thành công không crash
     db.refRows.clear();

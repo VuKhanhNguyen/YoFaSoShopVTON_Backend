@@ -11,6 +11,7 @@ import com.yofaso.shop.chat.OpenRouterClient;
 import com.yofaso.shop.common.Db;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -497,6 +498,139 @@ class ChatGuardrailAndFallbackTest {
     assertNotNull(att);
     assertNull(att.get("guardrailBlocked"));
     assertNull(att.get("products"));
+  }
+
+  @Test
+  void testGreetingIntentFallsBackToNullOnLegacyEnumSchema() {
+    var db = mock(Db.class);
+    var media = mock(MediaService.class);
+    var openRouter = mock(OpenRouterClient.class);
+    when(openRouter.complete(anyList(), isNull(), anyDouble())).thenReturn(java.util.Optional.empty());
+    when(db.rows(anyString(), any())).thenReturn(List.of());
+    when(db.rows(anyString())).thenReturn(List.of());
+    when(db.rows(contains("information_schema.COLUMNS"))).thenReturn(List.of(
+        Map.of(
+            "COLUMN_NAME", "PhanLoaiYDo",
+            "COLUMN_TYPE", "enum('TIM_SAN_PHAM','TU_VAN_SIZE_MAU','PHOI_DO_VTON','TRA_CUU_DON_HANG','KHUYEN_MAI_HOI_VIEN','CHINH_SACH_LIEN_HE','NGOAI_PHAM_VI')",
+            "CHARACTER_MAXIMUM_LENGTH", 20),
+        Map.of(
+            "COLUMN_NAME", "MaPhienChat",
+            "COLUMN_TYPE", "varchar(30)",
+            "CHARACTER_MAXIMUM_LENGTH", 30)));
+
+    var storedIntents = new ArrayList<Object>();
+    when(db.exec(contains("INSERT INTO TinNhanTrucTuyen"), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(inv -> {
+          String sql = inv.getArgument(0);
+          storedIntents.add(sql.contains("'KHACH_HANG'") ? inv.getArgument(6) : inv.getArgument(5));
+          return 1;
+        });
+    when(db.one(contains("FROM TinNhanTrucTuyen"), anyString())).thenAnswer(inv -> {
+      var row = new LinkedHashMap<String, Object>();
+      row.put("MaTinNhan", inv.getArgument(1));
+      row.put("MaPhienChat", "ai-0005-new");
+      row.put("KenhTroChuyen", "TRO_LY_AI");
+      row.put("VaiTroNguoiGui", "TRO_LY_AI");
+      row.put("NoiDung", "Xin chào! Mình là YoFi");
+      row.put("PhanLoaiYDo", null);
+      row.put("DaDoc", 1);
+      return row;
+    });
+
+    var service = new ChatService(
+        db, media, openRouter, JsonMapper.builder().build(),
+        "0795605214", "0795605214", "test@yofaso.vn", "08:00-22:00", "Showroom", "Da Nang");
+
+    var res = service.sendCustomerMessage(
+        "ND00000005", "TRO_LY_AI", "ai-0005-new", "YoFi là ai? Giới thiệu về shop nhé!",
+        null, null, null, "127.0.0.1");
+
+    assertEquals(ChatService.INTENT_GREETING_INTRO, res.get("intent"));
+    assertEquals(2, storedIntents.size());
+    assertNull(storedIntents.get(0));
+    assertNull(storedIntents.get(1));
+  }
+
+  @Test
+  void testGreetingIntentStoredDirectlyWhenEnumSupportsIt() {
+    var db = mock(Db.class);
+    var media = mock(MediaService.class);
+    var openRouter = mock(OpenRouterClient.class);
+    when(openRouter.complete(anyList(), isNull(), anyDouble())).thenReturn(java.util.Optional.empty());
+    when(db.rows(anyString(), any())).thenReturn(List.of());
+    when(db.rows(anyString())).thenReturn(List.of());
+    when(db.rows(contains("information_schema.COLUMNS"))).thenReturn(List.of(
+        Map.of(
+            "COLUMN_NAME", "PhanLoaiYDo",
+            "COLUMN_TYPE", "enum('TIM_SAN_PHAM','CHAO_HOI_GIOI_THIEU','NGOAI_PHAM_VI')",
+            "CHARACTER_MAXIMUM_LENGTH", 20)));
+
+    var storedIntents = new ArrayList<Object>();
+    when(db.exec(contains("INSERT INTO TinNhanTrucTuyen"), any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(inv -> {
+          String sql = inv.getArgument(0);
+          storedIntents.add(sql.contains("'KHACH_HANG'") ? inv.getArgument(6) : inv.getArgument(5));
+          return 1;
+        });
+    when(db.one(contains("FROM TinNhanTrucTuyen"), anyString())).thenAnswer(inv -> {
+      var row = new LinkedHashMap<String, Object>();
+      row.put("MaTinNhan", inv.getArgument(1));
+      row.put("MaPhienChat", "ai-0005-new");
+      row.put("KenhTroChuyen", "TRO_LY_AI");
+      row.put("VaiTroNguoiGui", "TRO_LY_AI");
+      row.put("NoiDung", "Xin chào! Mình là YoFi");
+      row.put("PhanLoaiYDo", ChatService.INTENT_GREETING_INTRO);
+      row.put("DaDoc", 1);
+      return row;
+    });
+
+    var service = new ChatService(
+        db, media, openRouter, JsonMapper.builder().build(),
+        "0795605214", "0795605214", "test@yofaso.vn", "08:00-22:00", "Showroom", "Da Nang");
+
+    var res = service.sendCustomerMessage(
+        "ND00000005", "TRO_LY_AI", "ai-0005-new", "Xin chào",
+        null, null, null, "127.0.0.1");
+
+    assertEquals(ChatService.INTENT_GREETING_INTRO, res.get("intent"));
+    assertEquals(2, storedIntents.size());
+    assertEquals(ChatService.INTENT_GREETING_INTRO, storedIntents.get(0));
+    assertEquals(ChatService.INTENT_GREETING_INTRO, storedIntents.get(1));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void testListCustomerAiSessionsForCustomerAndGuest() {
+    var db = mock(Db.class);
+    var media = mock(MediaService.class);
+    var openRouter = mock(OpenRouterClient.class);
+
+    var sampleRow = new LinkedHashMap<String, Object>();
+    sampleRow.put("sessionId", "ai-ND00000005");
+    sampleRow.put("firstUserMessage", "Shop có áo polo nam không?");
+    sampleRow.put("lastMessage", "YoFi gợi ý 3 mẫu áo polo nam cotton thoáng mát...");
+    sampleRow.put("lastSenderRole", "TRO_LY_AI");
+    sampleRow.put("messageCount", 4L);
+    sampleRow.put("startedAt", "2026-12-19T10:00:00");
+    sampleRow.put("lastMessageAt", "2026-12-19T10:05:00");
+    when(db.rows(contains("GROUP BY MaPhienChat"), eq("ND00000005"), eq("ND00000005"), eq("ND00000005"), eq("ND00000005"), eq(30)))
+        .thenReturn(List.of(sampleRow));
+
+    var service = new ChatService(
+        db, media, openRouter, JsonMapper.builder().build(),
+        "0795605214", "0795605214", "test@yofaso.vn", "08:00-22:00", "Showroom", "Da Nang");
+
+    // Logged-in customer gets own sessions
+    var customerRes = service.listCustomerAiSessions("ND00000005", null, 30);
+    var items = (List<Map<String, Object>>) customerRes.get("items");
+    assertEquals(1, items.size());
+    assertEquals("ai-ND00000005", items.getFirst().get("sessionId"));
+    assertEquals("Shop có áo polo nam không?", items.getFirst().get("title"));
+    assertEquals(4L, items.getFirst().get("messageCount"));
+
+    // Guest without valid sessionIds gets empty list without querying all null-user rows
+    var emptyGuestRes = service.listCustomerAiSessions(null, "bad!,x", 30);
+    assertTrue(((List<?>) emptyGuestRes.get("items")).isEmpty());
   }
 
   private static Map<String, Object> productRow(

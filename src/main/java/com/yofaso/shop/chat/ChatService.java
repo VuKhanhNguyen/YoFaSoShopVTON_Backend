@@ -109,7 +109,9 @@ public class ChatService {
   private final String showroomAddress;
 
   private record RateWindow(long minute, int count) {}
+  private record ChatColumnCapabilities(boolean supportsGreetingIntent, int maxSessionLength) {}
   private final ConcurrentHashMap<String, RateWindow> guestLimiter = new ConcurrentHashMap<>();
+  private volatile ChatColumnCapabilities cachedCapabilities;
 
   public ChatService(
       Db db,
@@ -229,6 +231,100 @@ public class ChatService {
         "items", rows.stream().map(this::formatMessageRow).toList());
   }
 
+  /**
+   * Danh sách các phiên trò chuyện AI đã có tin nhắn (ưu tiên phiên hoạt động gần nhất lên đầu).
+   * - Khách đã đăng nhập: lấy theo MaNguoiDung (bỏ qua rawSessionIds).
+   * - Khách vãng lai: chỉ lấy đúng các sessionId hợp lệ mà thiết bị gửi lên (tối đa 30 phiên).
+   */
+  public Map<String, Object> listCustomerAiSessions(String userId, String rawSessionIds, int limit) {
+    int safeLimit = Math.max(1, Math.min(50, limit));
+    List<Map<String, Object>> rows;
+
+    if (userId != null && !userId.isBlank()) {
+      rows = db.rows(
+          "SELECT s.MaPhienChat AS sessionId, s.messageCount, s.startedAt, s.lastMessageAt, "
+              + "(SELECT m1.NoiDung FROM TinNhanTrucTuyen m1 "
+              + " WHERE m1.MaPhienChat = s.MaPhienChat AND m1.KenhTroChuyen = 'TRO_LY_AI' "
+              + "   AND m1.MaNguoiDung = ? AND m1.VaiTroNguoiGui = 'KHACH_HANG' "
+              + " ORDER BY m1.ThoiGianGui ASC, m1.MaTinNhan ASC LIMIT 1) AS firstUserMessage, "
+              + "(SELECT m2.NoiDung FROM TinNhanTrucTuyen m2 "
+              + " WHERE m2.MaPhienChat = s.MaPhienChat AND m2.KenhTroChuyen = 'TRO_LY_AI' "
+              + "   AND m2.MaNguoiDung = ? "
+              + " ORDER BY m2.ThoiGianGui DESC, m2.MaTinNhan DESC LIMIT 1) AS lastMessage, "
+              + "(SELECT m3.VaiTroNguoiGui FROM TinNhanTrucTuyen m3 "
+              + " WHERE m3.MaPhienChat = s.MaPhienChat AND m3.KenhTroChuyen = 'TRO_LY_AI' "
+              + "   AND m3.MaNguoiDung = ? "
+              + " ORDER BY m3.ThoiGianGui DESC, m3.MaTinNhan DESC LIMIT 1) AS lastSenderRole "
+              + "FROM ("
+              + "  SELECT MaPhienChat, COUNT(*) AS messageCount, "
+              + "         MIN(ThoiGianGui) AS startedAt, MAX(ThoiGianGui) AS lastMessageAt "
+              + "  FROM TinNhanTrucTuyen "
+              + "  WHERE MaNguoiDung = ? AND KenhTroChuyen = 'TRO_LY_AI' "
+              + "  GROUP BY MaPhienChat "
+              + "  ORDER BY MAX(ThoiGianGui) DESC "
+              + "  LIMIT ?"
+              + ") s "
+              + "ORDER BY s.lastMessageAt DESC",
+          userId, userId, userId, userId, safeLimit);
+    } else {
+      List<String> validIds = parseGuestSessionIds(rawSessionIds);
+      if (validIds.isEmpty()) {
+        return Map.of("items", List.of());
+      }
+      String placeholders = String.join(",", Collections.nCopies(validIds.size(), "?"));
+      var args = new ArrayList<Object>(validIds.size() + 1);
+      args.addAll(validIds);
+      args.add(safeLimit);
+      rows = db.rows(
+          "SELECT s.MaPhienChat AS sessionId, s.messageCount, s.startedAt, s.lastMessageAt, "
+              + "(SELECT m1.NoiDung FROM TinNhanTrucTuyen m1 "
+              + " WHERE m1.MaPhienChat = s.MaPhienChat AND m1.KenhTroChuyen = 'TRO_LY_AI' "
+              + "   AND m1.MaNguoiDung IS NULL AND m1.VaiTroNguoiGui = 'KHACH_HANG' "
+              + " ORDER BY m1.ThoiGianGui ASC, m1.MaTinNhan ASC LIMIT 1) AS firstUserMessage, "
+              + "(SELECT m2.NoiDung FROM TinNhanTrucTuyen m2 "
+              + " WHERE m2.MaPhienChat = s.MaPhienChat AND m2.KenhTroChuyen = 'TRO_LY_AI' "
+              + "   AND m2.MaNguoiDung IS NULL "
+              + " ORDER BY m2.ThoiGianGui DESC, m2.MaTinNhan DESC LIMIT 1) AS lastMessage, "
+              + "(SELECT m3.VaiTroNguoiGui FROM TinNhanTrucTuyen m3 "
+              + " WHERE m3.MaPhienChat = s.MaPhienChat AND m3.KenhTroChuyen = 'TRO_LY_AI' "
+              + "   AND m3.MaNguoiDung IS NULL "
+              + " ORDER BY m3.ThoiGianGui DESC, m3.MaTinNhan DESC LIMIT 1) AS lastSenderRole "
+              + "FROM ("
+              + "  SELECT MaPhienChat, COUNT(*) AS messageCount, "
+              + "         MIN(ThoiGianGui) AS startedAt, MAX(ThoiGianGui) AS lastMessageAt "
+              + "  FROM TinNhanTrucTuyen "
+              + "  WHERE MaNguoiDung IS NULL AND KenhTroChuyen = 'TRO_LY_AI' "
+              + "    AND MaPhienChat IN (" + placeholders + ") "
+              + "  GROUP BY MaPhienChat "
+              + "  ORDER BY MAX(ThoiGianGui) DESC "
+              + "  LIMIT ?"
+              + ") s "
+              + "ORDER BY s.lastMessageAt DESC",
+          args.toArray());
+    }
+
+    var items = new ArrayList<Map<String, Object>>();
+    for (var row : rows) {
+      String sid = Db.text(row, "sessionId");
+      String firstUser = Db.text(row, "firstUserMessage").replaceAll("\\s+", " ").trim();
+      String lastMsg = Db.text(row, "lastMessage").replaceAll("\\s+", " ").trim();
+      String titleSource = !firstUser.isBlank() ? firstUser : lastMsg;
+      String title = titleSource.isBlank() ? "Cuộc trò chuyện với YoFi" : truncateSnippet(titleSource, 72);
+      long msgCount = row.get("messageCount") instanceof Number n ? n.longValue() : 0L;
+
+      var item = new LinkedHashMap<String, Object>();
+      item.put("sessionId", sid);
+      item.put("title", title);
+      item.put("lastMessage", truncateSnippet(lastMsg, 110));
+      item.put("lastSenderRole", blankToNull(Db.text(row, "lastSenderRole")));
+      item.put("messageCount", msgCount);
+      item.put("startedAt", row.get("startedAt"));
+      item.put("lastMessageAt", row.get("lastMessageAt"));
+      items.add(item);
+    }
+    return Map.of("items", items);
+  }
+
   /** Gửi tin nhắn từ khách hàng (tới Trợ lý AI hoặc tới Chủ shop). */
   @Transactional
   public Map<String, Object> sendCustomerMessage(
@@ -303,6 +399,7 @@ public class ChatService {
     String aiSession = resolveAiSessionId(userId, sessionId);
     String validVton = (userId != null && !userId.isBlank()) ? validateVtonOwnership(userId, vtonSessionId) : null;
     String intent = classifyIntent(content, validVton, orderId, cleanImage != null);
+    String storedIntent = resolveStoredIntent(intent);
 
     String userMsgId = Db.id("TN");
     db.exec(
@@ -310,7 +407,7 @@ public class ChatService {
             + "MaTinNhan, MaNguoiDung, MaPhienChat, KenhTroChuyen, VaiTroNguoiGui, MaNhanVienGui, "
             + "NoiDung, DuongDanAnh, PhanLoaiYDo, DuLieuDinhKem, MaPhienThuDo, DaDoc) "
             + "VALUES(?, ?, ?, 'TRO_LY_AI', 'KHACH_HANG', NULL, ?, ?, ?, NULL, ?, 1)",
-        userMsgId, blankToNull(userId), aiSession, content, cleanImage, intent, validVton);
+        userMsgId, blankToNull(userId), aiSession, content, cleanImage, storedIntent, validVton);
 
     String replyText;
     Map<String, Object> attachment = new LinkedHashMap<>();
@@ -359,7 +456,7 @@ public class ChatService {
             + "MaTinNhan, MaNguoiDung, MaPhienChat, KenhTroChuyen, VaiTroNguoiGui, MaNhanVienGui, "
             + "NoiDung, DuongDanAnh, PhanLoaiYDo, DuLieuDinhKem, MaPhienThuDo, DaDoc) "
             + "VALUES(?, ?, ?, 'TRO_LY_AI', 'TRO_LY_AI', NULL, ?, NULL, ?, ?, ?, 1)",
-        aiMsgId, blankToNull(userId), aiSession, replyText, intent, attachmentJson, validVton);
+        aiMsgId, blankToNull(userId), aiSession, replyText, storedIntent, attachmentJson, validVton);
 
     return Map.of(
         "channel", CHANNEL_AI,
@@ -1477,14 +1574,84 @@ public class ChatService {
     return "shop-" + userId;
   }
 
-  private static String resolveAiSessionId(String userId, String sessionId) {
+  private ChatColumnCapabilities chatColumnCapabilities() {
+    ChatColumnCapabilities existing = cachedCapabilities;
+    if (existing != null) return existing;
+    boolean supportsGreeting = true;
+    int maxSessionLen = 36;
+    try {
+      var cols = db.rows(
+          "SELECT COLUMN_NAME, COLUMN_TYPE, CHARACTER_MAXIMUM_LENGTH "
+              + "FROM information_schema.COLUMNS "
+              + "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'TinNhanTrucTuyen' "
+              + "  AND COLUMN_NAME IN ('PhanLoaiYDo', 'MaPhienChat')");
+      for (var col : cols) {
+        String name = Db.text(col, "COLUMN_NAME");
+        if ("PhanLoaiYDo".equalsIgnoreCase(name)) {
+          String colType = Db.text(col, "COLUMN_TYPE").toLowerCase(Locale.ROOT);
+          if (colType.startsWith("enum(") && !colType.contains("'chao_hoi_gioi_thieu'")) {
+            supportsGreeting = false;
+          }
+        } else if ("MaPhienChat".equalsIgnoreCase(name)) {
+          Object maxObj = col.get("CHARACTER_MAXIMUM_LENGTH");
+          if (maxObj instanceof Number n && n.intValue() >= 12) {
+            maxSessionLen = Math.min(36, n.intValue());
+          }
+        }
+      }
+    } catch (Exception ignored) {
+      // Giữ giá trị mặc định an toàn nếu không đọc được information_schema
+    }
+    var resolved = new ChatColumnCapabilities(supportsGreeting, maxSessionLen);
+    cachedCapabilities = resolved;
+    return resolved;
+  }
+
+  /**
+   * Tránh lỗi MysqlDataTruncation -> 409 DATA_CONFLICT khi DB chưa chạy ALTER TABLE thêm
+   * 'CHAO_HOI_GIOI_THIEU' vào ENUM PhanLoaiYDo (cột cho phép NULL và loadCleanAiHistory chấp nhận NULL).
+   */
+  private String resolveStoredIntent(String intent) {
+    if (INTENT_GREETING_INTRO.equals(intent) && !chatColumnCapabilities().supportsGreetingIntent()) {
+      return null;
+    }
+    return intent;
+  }
+
+  private String resolveAiSessionId(String userId, String sessionId) {
+    int maxLen = chatColumnCapabilities().maxSessionLength();
     if (sessionId != null && sessionId.trim().matches("[A-Za-z0-9_-]{4,36}")) {
-      return sessionId.trim();
+      return capSessionLength(sessionId.trim(), maxLen);
     }
     if (userId != null && !userId.isBlank()) {
-      return "ai-" + userId;
+      return capSessionLength("ai-" + userId, maxLen);
     }
-    return "guest-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+    return capSessionLength("guest-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16), maxLen);
+  }
+
+  private static String capSessionLength(String sessionId, int maxLen) {
+    if (sessionId.length() <= maxLen) return sessionId;
+    return sessionId.substring(0, Math.max(4, maxLen));
+  }
+
+  private static List<String> parseGuestSessionIds(String raw) {
+    if (raw == null || raw.isBlank()) return List.of();
+    var unique = new LinkedHashSet<String>();
+    for (String part : raw.split(",")) {
+      String trimmed = part.trim();
+      if (trimmed.matches("[A-Za-z0-9_-]{4,36}")) {
+        unique.add(trimmed);
+        if (unique.size() >= 30) break;
+      }
+    }
+    return new ArrayList<>(unique);
+  }
+
+  private static String truncateSnippet(String raw, int maxLen) {
+    if (raw == null) return "";
+    String trimmed = raw.trim();
+    if (trimmed.length() <= maxLen) return trimmed;
+    return trimmed.substring(0, Math.max(1, maxLen - 1)).trim() + "…";
   }
 
   private static List<String> buildQuickReplies(String intent) {

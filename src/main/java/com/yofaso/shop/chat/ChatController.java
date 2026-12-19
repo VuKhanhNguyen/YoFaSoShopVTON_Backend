@@ -54,6 +54,16 @@ public class ChatController {
     return chat.listCustomerMessages(userId, channel, sessionId, limit);
   }
 
+  /** Danh sách các phiên trò chuyện cũ với Trợ lý AI (Khách đăng nhập theo tài khoản; Guest theo sessionIds cục bộ). */
+  @GetMapping("/chat/sessions")
+  public Map<String, Object> listAiSessions(
+      Authentication auth,
+      @RequestParam(required = false) String sessionIds,
+      @RequestParam(defaultValue = "30") int limit) {
+    String userId = auth != null ? auth.getName() : null;
+    return chat.listCustomerAiSessions(userId, sessionIds, limit);
+  }
+
   /** Gửi tin nhắn tới Trợ lý AI hoặc Chủ shop. */
   @PostMapping("/chat/messages")
   @ResponseStatus(HttpStatus.CREATED)

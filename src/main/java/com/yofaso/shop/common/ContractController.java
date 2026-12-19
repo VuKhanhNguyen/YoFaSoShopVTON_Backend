@@ -60,6 +60,7 @@ public class ContractController {
                                   "/api/v1/auth/oauth/exchange",
                                   "/api/v1/auth/oauth/confirm-link",
                                   "/api/v1/chat/config",
+                                  "/api/v1/chat/sessions",
                                   "/api/v1/chat/messages",
                                   "/api/v1/chat/images")
                               .contains(path);

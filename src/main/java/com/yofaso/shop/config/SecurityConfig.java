@@ -115,6 +115,7 @@ public class SecurityConfig {
                         "/api/v1/convert/address",
                         "/api/v1/convert/batch",
                         "/api/v1/chat/config",
+                        "/api/v1/chat/sessions",
                         "/api/v1/chat/messages",
                         "/api/v1/chat/images",
                         "/api/v1/chat/images/**",

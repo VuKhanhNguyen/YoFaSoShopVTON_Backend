@@ -411,6 +411,7 @@ CREATE TABLE IF NOT EXISTS TinNhanTrucTuyen (
         'TRA_CUU_DON_HANG',
         'KHUYEN_MAI_HOI_VIEN',
         'CHINH_SACH_LIEN_HE',
+        'CHAO_HOI_GIOI_THIEU',
         'NGOAI_PHAM_VI'
     ) NULL COMMENT 'Nhãn phân loại ý định Guardrail cho Trợ lý AI (lọc NGOAI_PHAM_VI khỏi ngữ cảnh LLM)',
     DuLieuDinhKem JSON NULL COMMENT 'Payload cấu trúc render card trên App (sản phẩm, biến thể, đơn hàng, voucher, liên hệ Admin, gợi ý nhanh)',

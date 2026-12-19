@@ -104,6 +104,16 @@ public class Errors {
       status = 409;
       code = "DATA_CONFLICT";
       message = "Dữ liệu bị trùng hoặc còn liên kết với tài nguyên khác.";
+      Throwable root = e.getCause() != null ? e.getCause() : e;
+      while (root.getCause() != null && root.getCause() != root) {
+        root = root.getCause();
+      }
+      org.slf4j.LoggerFactory.getLogger(Errors.class)
+          .warn(
+              "data_conflict correlationId={} cause={}: {}",
+              req.getAttribute("correlationId"),
+              root.getClass().getSimpleName(),
+              root.getMessage());
     } else if (e instanceof AccessDeniedException) {
       status = 403;
       code = "FORBIDDEN";

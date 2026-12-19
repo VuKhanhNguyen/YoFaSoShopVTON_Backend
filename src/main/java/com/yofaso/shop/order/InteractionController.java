@@ -91,7 +91,7 @@ public class InteractionController {
     return createReview(a.getName(), b.orderLineId(), b.stars(), b.comment(), null);
   }
 
-  /** Gửi đánh giá multipart kèm tùy chọn 1 ảnh thực tế lưu vào R2 private bucket. */
+  /** Gửi đánh giá multipart kèm tùy chọn 1 ảnh thực tế lưu vào R2 private bucket (nhận cả field "file" và legacy "photo"). */
   @PostMapping(value = "/reviews", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   @ResponseStatus(HttpStatus.CREATED)
   public Map<String, Object> reviewMultipart(
@@ -99,9 +99,11 @@ public class InteractionController {
       @RequestParam("orderLineId") String orderLineId,
       @RequestParam("stars") int stars,
       @RequestParam("comment") String comment,
-      @RequestParam(value = "file", required = false) MultipartFile file)
+      @RequestParam(value = "file", required = false) MultipartFile file,
+      @RequestParam(value = "photo", required = false) MultipartFile photo)
       throws IOException {
-    return createReview(a.getName(), orderLineId, stars, comment, file);
+    MultipartFile uploaded = (file != null && !file.isEmpty()) ? file : photo;
+    return createReview(a.getName(), orderLineId, stars, comment, uploaded);
   }
 
   private Map<String, Object> createReview(
@@ -165,7 +167,7 @@ public class InteractionController {
     return resp;
   }
 
-  /** Endpoint gác cổng duy nhất cho ảnh review: DA_HIEN_THI công khai; CHO_DUYET/DA_AN chỉ chính chủ & Admin. */
+  /** Endpoint gác cổng duy nhất cho ảnh review: DA_HIEN_THI công khai; CHO_DUYET chỉ chính chủ & Admin; DA_AN_VI_PHAM chỉ Admin. */
   @GetMapping("/reviews/{reviewId}/image")
   public ResponseEntity<byte[]> reviewImage(Authentication auth, @PathVariable String reviewId) {
     var row = db.one(
@@ -181,7 +183,8 @@ public class InteractionController {
       boolean isAdmin = auth != null
           && auth.getAuthorities().stream().anyMatch(g -> "ROLE_SHOP_ADMIN".equals(g.getAuthority()));
       boolean isOwner = auth != null && owner.equals(auth.getName());
-      Problem.require(isAdmin || isOwner, 404, "NOT_FOUND", "Không tìm thấy ảnh đánh giá.");
+      boolean allowed = "CHO_DUYET".equals(status) ? (isAdmin || isOwner) : isAdmin;
+      Problem.require(allowed, 404, "NOT_FOUND", "Không tìm thấy ảnh đánh giá.");
     }
 
     byte[] bytes = media.readReviewImage(photoKey);

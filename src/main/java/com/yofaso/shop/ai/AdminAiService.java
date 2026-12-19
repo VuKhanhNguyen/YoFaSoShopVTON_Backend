@@ -28,15 +28,23 @@ public class AdminAiService {
   private final OpenRouterClient llm;
   private final StaffController staff;
   private final JsonMapper json;
+  private final MediaService media;
 
   private volatile Map<String, Object> cachedExecutiveSummary;
   private volatile long cachedExecutiveAtMs = 0L;
 
   public AdminAiService(Db db, OpenRouterClient llm, StaffController staff, JsonMapper json) {
+    this(db, llm, staff, json, null);
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  public AdminAiService(
+      Db db, OpenRouterClient llm, StaffController staff, JsonMapper json, MediaService media) {
     this.db = db;
     this.llm = llm;
     this.staff = staff;
     this.json = json;
+    this.media = media;
   }
 
   public Map<String, Object> generateProductDescription(AdminAiController.DescriptionRequest req) {
@@ -273,7 +281,8 @@ public class AdminAiService {
     var row =
         db.one(
             "SELECT dg.MaDanhGia AS reviewId, dg.SoSao AS stars, dg.NoiDungBinhLuan AS comment,"
-                + " dg.TrangThaiDuyet AS status, s.TenSanPham AS productName, u.HoVaTen AS customerName"
+                + " dg.TrangThaiDuyet AS status, dg.HinhAnhThucTe AS photoKey,"
+                + " s.TenSanPham AS productName, u.HoVaTen AS customerName"
                 + " FROM DanhGiaSanPham dg"
                 + " JOIN SanPham s ON s.MaSanPham = dg.MaSanPham"
                 + " JOIN NguoiDung u ON u.MaNguoiDung = dg.MaNguoiDung"
@@ -283,19 +292,44 @@ public class AdminAiService {
     String comment = Db.text(row, "comment");
     String product = Db.text(row, "productName");
     String customer = Db.text(row, "customerName");
+    String photoKey = Db.text(row, "photoKey");
+    boolean hasPhoto = !photoKey.isBlank();
+
+    String imageDataUrl = null;
+    if (hasPhoto && media != null) {
+      try {
+        byte[] imgBytes = media.readReviewImage(photoKey);
+        if (imgBytes != null && imgBytes.length > 0) {
+          imageDataUrl = "data:image/png;base64," + Base64.getEncoder().encodeToString(imgBytes);
+        }
+      } catch (Exception ignored) {
+        // Nếu tạm không đọc được ảnh, vẫn tiếp tục phân tích phần chữ và báo imageChecked=false
+      }
+    }
 
     List<String> localFlags = detectLocalReviewFlags(comment);
 
-    String systemPrompt =
-        "Bạn là YoFi — trợ lý CSKH của YoFaSo Shop. Hãy đánh giá sắc thái bình luận, phát hiện dấu hiệu spam/ngôn từ tiêu cực/khiếu nại chất lượng, "
+    String systemPrompt = imageDataUrl != null
+        ? "Bạn là YoFi — trợ lý kiểm duyệt nội dung & CSKH của YoFaSo Shop. "
+            + "Hãy kiểm tra ĐỒNG THỜI cả nội dung bình luận chữ VÀ ảnh đánh giá đính kèm: "
+            + "phát hiện spam, ngôn từ tiêu cực, khiếu nại chất lượng, hoặc ảnh nhạy cảm / 18+ / khỏa thân / bạo lực / phản cảm / không liên quan sản phẩm thời trang "
+            + "(kể cả khi lời bình luận chữ rất bình thường và lịch sự!). "
+            + "Nếu ảnh có dấu hiệu nhạy cảm hoặc vi phạm, BẮT BUỘC đặt needsAttention=true và ghi rõ cảnh báo tiếng Việt vào flags để chủ shop ẩn vi phạm. "
+            + "Đồng thời đề xuất 3 câu phản hồi ngắn gọn, lịch sự bằng tiếng Việt để chủ shop chọn duyệt (không tự động gửi). "
+            + "Trả về ĐÚNG JSON: {\"sentiment\": \"TICH_CUC|TRUNG_LAP|TIEU_CUC\", \"flags\": [\"...\"], \"needsAttention\": true/false, \"suggestedReplies\": [\"câu 1\", \"câu 2\", \"câu 3\"]}"
+        : "Bạn là YoFi — trợ lý CSKH của YoFaSo Shop. Hãy đánh giá sắc thái bình luận, phát hiện dấu hiệu spam/ngôn từ tiêu cực/khiếu nại chất lượng, "
             + "và đề xuất 3 câu phản hồi ngắn gọn, lịch sự bằng tiếng Việt để chủ shop chọn duyệt (không tự động gửi). "
             + "Trả về ĐÚNG JSON: {\"sentiment\": \"TICH_CUC|TRUNG_LAP|TIEU_CUC\", \"flags\": [\"...\"], \"needsAttention\": true/false, \"suggestedReplies\": [\"câu 1\", \"câu 2\", \"câu 3\"]}";
     String userPrompt =
         String.format(
-            "Khách hàng: %s\nSản phẩm: %s\nSố sao: %d/5\nNội dung đánh giá: \"%s\"",
-            customer, product, stars, comment);
+            "Khách hàng: %s\nSản phẩm: %s\nSố sao: %d/5\nNội dung đánh giá: \"%s\"%s",
+            customer,
+            product,
+            stars,
+            comment,
+            imageDataUrl != null ? "\n[Có ảnh đánh giá đính kèm — hãy kiểm duyệt kỹ nội dung hình ảnh]" : "");
 
-    var completion = callLlm(systemPrompt, userPrompt);
+    var completion = callLlm(systemPrompt, userPrompt, imageDataUrl);
     if (completion.isPresent()) {
       var parsed = parseJsonObject(completion.get().content());
       if (parsed != null && parsed.has("suggestedReplies")) {
@@ -305,14 +339,17 @@ public class AdminAiService {
           var mergedFlags = new LinkedHashSet<>(localFlags);
           mergedFlags.addAll(readStringList(parsed.get("flags"), 5));
           boolean needsAttention = parsed.path("needsAttention").asBoolean(stars <= 2 || !mergedFlags.isEmpty());
-          return Map.of(
-              "reviewId", reviewId,
-              "sentiment", sentiment,
-              "flags", new ArrayList<>(mergedFlags),
-              "needsAttention", needsAttention,
-              "suggestedReplies", replies,
-              "modelUsed", completion.get().modelUsed(),
-              "usedRemote", true);
+          var out = new LinkedHashMap<String, Object>();
+          out.put("reviewId", reviewId);
+          out.put("sentiment", sentiment);
+          out.put("flags", new ArrayList<>(mergedFlags));
+          out.put("needsAttention", needsAttention);
+          out.put("suggestedReplies", replies);
+          out.put("hasPhoto", hasPhoto);
+          out.put("imageChecked", imageDataUrl != null);
+          out.put("modelUsed", completion.get().modelUsed());
+          out.put("usedRemote", true);
+          return out;
         }
       }
     }
@@ -328,14 +365,17 @@ public class AdminAiService {
             : List.of(
                 "YoFaSo chân thành xin lỗi " + customer + " vì trải nghiệm chưa trọn vẹn với " + product + ". Shop đã ghi nhận và xin phép nhắn tin trực tiếp để hỗ trợ đổi trả/khắc phục ngay cho bạn ạ.",
                 "Cảm ơn góp ý thẳng thắn của bạn về " + product + ". Bạn vui lòng nhắn Live Chat hoặc hotline 0795 605 214 để YoFaSo hỗ trợ đổi size/đổi sản phẩm trong 14 ngày hoàn toàn miễn phí nhé.");
-    return Map.of(
-        "reviewId", reviewId,
-        "sentiment", sentiment,
-        "flags", localFlags,
-        "needsAttention", needsAttention,
-        "suggestedReplies", fallbackReplies,
-        "modelUsed", "local-policy-fallback",
-        "usedRemote", false);
+    var fallback = new LinkedHashMap<String, Object>();
+    fallback.put("reviewId", reviewId);
+    fallback.put("sentiment", sentiment);
+    fallback.put("flags", localFlags);
+    fallback.put("needsAttention", needsAttention);
+    fallback.put("suggestedReplies", fallbackReplies);
+    fallback.put("hasPhoto", hasPhoto);
+    fallback.put("imageChecked", false);
+    fallback.put("modelUsed", "local-policy-fallback");
+    fallback.put("usedRemote", false);
+    return fallback;
   }
 
   public Map<String, Object> suggestChatReplies(String customerId) {
@@ -582,13 +622,18 @@ public class AdminAiService {
   }
 
   private Optional<OpenRouterClient.CompletionResult> callLlm(String systemPrompt, String userPrompt) {
+    return callLlm(systemPrompt, userPrompt, null);
+  }
+
+  private Optional<OpenRouterClient.CompletionResult> callLlm(
+      String systemPrompt, String userPrompt, String imageDataUrl) {
     if (llm == null || !llm.isConfigured()) return Optional.empty();
     try {
       List<Map<String, Object>> messages =
           List.of(
               Map.of("role", "system", "content", systemPrompt),
               Map.of("role", "user", "content", userPrompt));
-      return llm.complete(messages, null);
+      return llm.complete(messages, imageDataUrl);
     } catch (Exception ignored) {
       return Optional.empty();
     }

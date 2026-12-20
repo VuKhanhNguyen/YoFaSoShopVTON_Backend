@@ -316,9 +316,52 @@ public class AiService {
     return sessionView(db.one(SESSION_SELECT + " AND t.MaPhienThuDo=?", owner, id), owner, true);
   }
 
+  private static String statusFilterClause(String status) {
+    if (status == null || status.isBlank() || "ALL".equalsIgnoreCase(status.trim())) {
+      return "";
+    }
+    return switch (status.trim().toUpperCase(Locale.ROOT)) {
+      case "COMPLETED", "THANH_CONG" -> " AND t.TrangThaiPhien='THANH_CONG'";
+      case "PENDING" -> " AND t.TrangThaiPhien IN ('CHO_XU_LY','DANG_RENDER_GPU')";
+      case "FAILED", "THAT_BAI" -> " AND t.TrangThaiPhien='THAT_BAI'";
+      default -> {
+        Problem.require(false, 400, "STATUS_INVALID", "Trạng thái lọc không hợp lệ.");
+        yield "";
+      }
+    };
+  }
+
   public List<Map<String, Object>> history(String owner, int page, int size) {
-    return db.rows(SESSION_SELECT + " ORDER BY t.ThoiGianKhoiTao DESC,t.MaPhienThuDo LIMIT ? OFFSET ?",
-        owner, size, Db.offset(page, size)).stream().map(row -> sessionView(row, owner, false)).toList();
+    return history(owner, page, size, null);
+  }
+
+  public List<Map<String, Object>> history(String owner, int page, int size, String status) {
+    int offset = Db.offset(page, size);
+    String filter = statusFilterClause(status);
+    return db.rows(
+            SESSION_SELECT + filter + " ORDER BY t.ThoiGianKhoiTao DESC,t.MaPhienThuDo LIMIT ? OFFSET ?",
+            owner,
+            size,
+            offset)
+        .stream()
+        .map(row -> sessionView(row, owner, false))
+        .toList();
+  }
+
+  public Map<String, Object> historyPage(String owner, int page, int size, String status) {
+    int offset = Db.offset(page, size);
+    String filter = statusFilterClause(status);
+    long total = db.count("SELECT COUNT(*) FROM PhienThuDoAo t WHERE t.MaNguoiDung=?" + filter, owner);
+    int totalPages = total <= 0 ? 1 : (int) ((total + size - 1) / size);
+    var items = db.rows(
+            SESSION_SELECT + filter + " ORDER BY t.ThoiGianKhoiTao DESC,t.MaPhienThuDo LIMIT ? OFFSET ?",
+            owner,
+            size,
+            offset)
+        .stream()
+        .map(row -> sessionView(row, owner, false))
+        .toList();
+    return Map.of("items", items, "page", page, "size", size, "total", total, "totalPages", totalPages);
   }
 
   private Map<String, Object> sessionView(Map<String, Object> source, String owner, boolean detail) {

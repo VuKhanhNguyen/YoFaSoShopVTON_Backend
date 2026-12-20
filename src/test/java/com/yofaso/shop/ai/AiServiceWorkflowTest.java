@@ -33,6 +33,8 @@ class AiServiceWorkflowTest {
     Map<String, Object> cutoutOne = new LinkedHashMap<>();
     List<Map<String, Object>> refRows = new ArrayList<>();
     Map<String, Map<String, Object>> linkedSessions = new LinkedHashMap<>();
+    List<Map<String, Object>> historyRows = new ArrayList<>();
+    long countResult = 0L;
 
     FakeAiDb() {
       super(null, new InMemoryEphemeralStore());
@@ -67,6 +69,9 @@ class AiServiceWorkflowTest {
             .map(LinkedHashMap::new)
             .collect(java.util.stream.Collectors.toList());
       }
+      if (sql.contains("FROM PhienThuDoAo") && sql.contains("ORDER BY t.ThoiGianKhoiTao")) {
+        return historyRows.stream().map(LinkedHashMap::new).collect(java.util.stream.Collectors.toList());
+      }
       if (sql.contains("FROM PhienThuDoAo") && args.length >= 2) {
         var linked = linkedSessions.get(String.valueOf(args[1]));
         return linked == null ? List.of() : List.of(new LinkedHashMap<>(linked));
@@ -76,7 +81,9 @@ class AiServiceWorkflowTest {
 
     @Override
     public long count(String sql, Object... args) {
+      queriedSql.add(sql);
       if (sql.contains("FROM PhienThuDoAo WHERE MaPhienThuDo=?")) return 1L;
+      if (sql.contains("FROM PhienThuDoAo t WHERE t.MaNguoiDung=?")) return countResult;
       return 0L;
     }
 
@@ -352,5 +359,64 @@ class AiServiceWorkflowTest {
     var sentFallback = submittedPayloads.get(1);
     assertFalse(sentFallback.containsKey("referenceKey"));
     assertFalse(sentFallback.containsKey("referenceAssetId"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void historyPageReturnsTotalPagesAndFiltersByStatus(@TempDir Path temp) throws Exception {
+    var mapper = JsonMapper.builder().build();
+    var db = new FakeAiDb();
+    db.countResult = 16L;
+    for (int i = 1; i <= 8; i++) {
+      db.historyRows.add(
+          Db.row(
+              "sessionId", "PT0000000" + i,
+              "variantId", "BT00000001",
+              "productId", "SP00000001",
+              "categoryId", "DM000001",
+              "productName", "Áo sơ mi " + i,
+              "vtonCategory", "upper_body",
+              "status", "THANH_CONG"));
+    }
+
+    var stubAi = new AiClient("http://127.0.0.1:8000", "12345678901234567890123456789012", 2, 2, 2);
+    var media = new MediaService(temp.resolve("storage").toString(), db, stubAi, null, "");
+    var aiService = new AiService(db, stubAi, media, mapper, new Idempotency(db, mapper), false);
+
+    // Exact multiple (16 / 8 = 2 pages, never 3)
+    var pagedAll = aiService.historyPage("ND00000001", 0, 8, null);
+    assertEquals(0, pagedAll.get("page"));
+    assertEquals(8, pagedAll.get("size"));
+    assertEquals(16L, pagedAll.get("total"));
+    assertEquals(2, pagedAll.get("totalPages"));
+    assertEquals(8, ((List<?>) pagedAll.get("items")).size());
+
+    // COMPLETED status filter hits both COUNT(*) and SELECT
+    db.queriedSql.clear();
+    aiService.historyPage("ND00000001", 0, 8, "COMPLETED");
+    long completedCountSql = db.queriedSql.stream()
+        .filter(s -> s.contains("SELECT COUNT(*)") && s.contains("t.TrangThaiPhien='THANH_CONG'"))
+        .count();
+    long completedSelectSql = db.queriedSql.stream()
+        .filter(s -> s.contains("ORDER BY t.ThoiGianKhoiTao") && s.contains("t.TrangThaiPhien='THANH_CONG'"))
+        .count();
+    assertEquals(1, completedCountSql);
+    assertEquals(1, completedSelectSql);
+
+    // PENDING status filter maps to CHO_XU_LY + DANG_RENDER_GPU
+    db.queriedSql.clear();
+    aiService.historyPage("ND00000001", 0, 8, "PENDING");
+    assertTrue(
+        db.queriedSql.stream()
+            .anyMatch(s -> s.contains("t.TrangThaiPhien IN ('CHO_XU_LY','DANG_RENDER_GPU')")));
+
+    // Invalid status returns 400 STATUS_INVALID
+    Problem err = assertThrows(Problem.class, () -> aiService.historyPage("ND00000001", 0, 8, "BOGUS"));
+    assertEquals(400, err.status);
+    assertEquals("STATUS_INVALID", err.code);
+
+    // Legacy history(owner, page, size) remains backward-compatible List
+    var legacy = aiService.history("ND00000001", 0, 20);
+    assertEquals(8, legacy.size());
   }
 }

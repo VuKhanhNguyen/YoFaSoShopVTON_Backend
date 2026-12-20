@@ -279,13 +279,18 @@ public class AiController {
     return service.session(id, a.getName());
   }
 
-  /** Lịch sử cá nhân không chứa input ảnh của người khác. */
+  /** Lịch sử cá nhân không chứa input ảnh của người khác; paged=true trả về metadata phân trang. */
   @GetMapping("/try-on/sessions")
-  public List<Map<String, Object>> history(
+  public Object history(
       Authentication a,
       @RequestParam(defaultValue = "0") int page,
-      @RequestParam(defaultValue = "20") int size) {
-    return service.history(a.getName(), page, size);
+      @RequestParam(defaultValue = "20") int size,
+      @RequestParam(required = false) String status,
+      @RequestParam(defaultValue = "false") boolean paged) {
+    if (paged) {
+      return service.historyPage(a.getName(), page, size, status);
+    }
+    return service.history(a.getName(), page, size, status);
   }
 
   /** Chỉ hủy job AI còn đang xếp hàng; đang render có thể trả 409. */

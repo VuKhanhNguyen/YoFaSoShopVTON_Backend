@@ -558,16 +558,32 @@ public class MediaService {
       } catch (IOException ignored) {}
     }
 
-    Problem.require(!catalogBase.isBlank(), 503, "CATALOG_STORAGE_NOT_CONFIGURED", "Cần cấu hình R2_PUBLIC_BASE_URL cho ảnh seed SQL.");
-    var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(catalogBase + "/" + key))
-        .header("User-Agent", "Java-HttpClient/21")
-        .timeout(java.time.Duration.ofSeconds(45)).GET().build();
-    var pending = catalogHttp.sendAsync(request, info -> new BoundedImageBody(64 * 1024 * 1024));
+    byte[] data;
+    boolean privatePrefix = key.startsWith("catalog-processing/") || key.startsWith("avatars/");
+    if ((privatePrefix || catalogBase.isBlank()) && r2 != null && r2.isConfigured()) {
+      data = r2.getWithCatalogFallback(key);
+    } else {
+      Problem.require(!catalogBase.isBlank(), 503, "CATALOG_STORAGE_NOT_CONFIGURED", "Cần cấu hình R2_PUBLIC_BASE_URL cho ảnh seed SQL.");
+      var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(catalogBase + "/" + key))
+          .header("User-Agent", "Java-HttpClient/21")
+          .timeout(java.time.Duration.ofSeconds(45)).GET().build();
+      var pending = catalogHttp.sendAsync(request, info -> new BoundedImageBody(64 * 1024 * 1024));
+      try {
+        // Deadline gồm cả body, không chỉ khoảng chờ response headers.
+        var response = pending.get(45, java.util.concurrent.TimeUnit.SECONDS);
+        Problem.require(response.statusCode() == 200, 503, "CATALOG_IMAGE_UNAVAILABLE", "Ảnh catalog chưa có trên object storage.");
+        data = response.body();
+      } catch (InterruptedException e) {
+        pending.cancel(true);
+        Thread.currentThread().interrupt();
+        throw new Problem(503, "CATALOG_IMAGE_UNAVAILABLE", "Tải ảnh catalog bị gián đoạn.");
+      } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
+        pending.cancel(true);
+        throw new Problem(503, "CATALOG_IMAGE_UNAVAILABLE", "Tải ảnh catalog quá hạn hoặc vượt giới hạn.");
+      }
+    }
+
     try {
-      // Deadline gồm cả body, không chỉ khoảng chờ response headers.
-      var response = pending.get(45, java.util.concurrent.TimeUnit.SECONDS);
-      Problem.require(response.statusCode() == 200, 503, "CATALOG_IMAGE_UNAVAILABLE", "Ảnh catalog chưa có trên object storage.");
-      byte[] data = response.body();
       byte[] resultBytes;
       // Kiểm tra header trước decode, chỉ proxy ảnh thật và bỏ metadata khi xuất PNG.
       try (var stream = ImageIO.createImageInputStream(new ByteArrayInputStream(data))) {
@@ -622,13 +638,6 @@ public class MediaService {
         Files.write(cacheFile, resultBytes);
       } catch (IOException ignored) {}
       return resultBytes;
-    } catch (InterruptedException e) {
-      pending.cancel(true);
-      Thread.currentThread().interrupt();
-      throw new Problem(503, "CATALOG_IMAGE_UNAVAILABLE", "Tải ảnh catalog bị gián đoạn.");
-    } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException e) {
-      pending.cancel(true);
-      throw new Problem(503, "CATALOG_IMAGE_UNAVAILABLE", "Tải ảnh catalog quá hạn hoặc vượt giới hạn.");
     } catch (IOException e) {
       throw new Problem(503, "CATALOG_IMAGE_UNAVAILABLE", "Không tải được ảnh catalog.");
     }

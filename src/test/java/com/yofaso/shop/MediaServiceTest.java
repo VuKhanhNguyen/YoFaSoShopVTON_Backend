@@ -55,4 +55,42 @@ class MediaServiceTest {
     assertEquals(1600, targetH);
     assertEquals(1067, targetW);
   }
+
+  @Test
+  void catalogBytesLoadsPrivateMaskFromR2AndCachesLocally() throws Exception {
+    var db = mock(Db.class);
+    var client = mock(AiClient.class);
+    var r2 = mock(R2Storage.class);
+
+    var bi = new BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB);
+    var out = new ByteArrayOutputStream();
+    ImageIO.write(bi, "png", out);
+    byte[] samplePng = out.toByteArray();
+
+    String maskKey = "catalog-processing/products/test/test--img01--v01--mask.png";
+    String publicKey = "catalog/products/test/test--img01--v01--cutout.png";
+    when(r2.isConfigured()).thenReturn(true);
+    when(r2.getWithCatalogFallback(maskKey)).thenReturn(samplePng);
+    when(r2.getWithCatalogFallback(publicKey)).thenReturn(samplePng);
+
+    // 1) With HTTPS catalogBase set, catalog-processing/* must still read via R2 private API and cache to disk
+    var mediaWithPublicBase =
+        new MediaService(tempDir.resolve("storage-mask").toString(), db, client, r2, "https://127.0.0.1:1");
+    byte[] first = mediaWithPublicBase.catalogBytes(maskKey);
+    byte[] second = mediaWithPublicBase.catalogBytes(maskKey);
+    assertArrayEquals(samplePng, first);
+    assertArrayEquals(samplePng, second);
+    verify(r2, times(1)).getWithCatalogFallback(maskKey);
+
+    // Public catalog/* with HTTPS catalogBase goes to HTTP path (does not hit R2 S3 SDK)
+    Problem httpErr = assertThrows(Problem.class, () -> mediaWithPublicBase.catalogBytes(publicKey));
+    assertEquals("CATALOG_IMAGE_UNAVAILABLE", httpErr.code);
+    verify(r2, never()).getWithCatalogFallback(publicKey);
+
+    // 2) With blank catalogBase, catalog/* falls back to R2 S3 SDK cleanly
+    var mediaNoPublicBase =
+        new MediaService(tempDir.resolve("storage-r2-only").toString(), db, client, r2, "");
+    assertArrayEquals(samplePng, mediaNoPublicBase.catalogBytes(publicKey));
+    verify(r2, times(1)).getWithCatalogFallback(publicKey);
+  }
 }
